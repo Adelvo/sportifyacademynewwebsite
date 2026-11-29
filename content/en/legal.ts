@@ -16,7 +16,7 @@ export const privacyPage: LegalPage = {
     { title: "Who we are", text: `The legal name and contact details of the company. ${todo}` },
     {
       title: "What data we collect",
-      text: `Data sent through our forms: names, children's details, phone numbers, email addresses, and test results. ${todo}`,
+      text: `Data you send us, for example on WhatsApp: names, children's details, phone numbers, email addresses, and test results. ${todo}`,
     },
     {
       title: "Children's data",
@@ -28,7 +28,7 @@ export const privacyPage: LegalPage = {
     },
     {
       title: "Who receives data",
-      text: `Service providers such as form automation, WhatsApp and hosting, and any transfers outside the UAE. With consent, anonymous website analytics and session recordings are processed by PostHog (EU hosting); see the Cookie Policy. ${todo}`,
+      text: `Service providers such as WhatsApp and hosting, and any transfers outside the UAE. With consent, anonymous website analytics and session recordings are processed by PostHog (EU hosting); see the Cookie Policy. ${todo}`,
     },
     { title: "How long we keep data", text: `How long each type of data is kept. ${todo}` },
     { title: "Your rights", text: `How to see, correct or delete data, and how to withdraw consent. ${todo}` },
@@ -65,7 +65,7 @@ export const cookiesPage: LegalPage = {
   sections: [
     {
       title: "What this website stores",
-      text: `This website keeps UTM campaign details in the browser for the current visit, and sends them with forms. ${todo}`,
+      text: `This website stores your cookie choice in the browser. Analytics storage is described below and is used only with your consent. ${todo}`,
     },
     {
       title: "Third-party content",

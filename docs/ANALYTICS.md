@@ -97,7 +97,7 @@ site never identifies anyone).
 | `conversion` | WhatsApp, phone, email, booking, CTA, external link or download click; form sent; custom selector | `conversion_type`, `label` (button text), `section`, `path`, `booking_intent`, `target_host` (host only), `form_id`, `custom_name` |
 | `form_start` | first focus in a form | `form_id`, `path` |
 | `form_abandon` | started but not sent when the page ends | `form_id`, `path`, `fields_touched`, `last_field` (field **name**) |
-| `form_error` | the form webhook failed | `form_id`, `path` |
+| `form_error` | a form reported that sending failed | `form_id`, `path` |
 | `js_error` | an uncaught JavaScript error (≤ 3 different per page view) | message (≤ 200 characters), script path |
 | Session recording | only with separate consent, sampled | DOM snapshots with every input and `[data-sensitive]` element masked in the browser |
 
@@ -235,7 +235,7 @@ Detected automatically (`lib/analytics/client/interactions.ts`):
 
 | Type | How it is detected | Goal? |
 |---|---|---|
-| Form submission | The site's form reports success from the webhook (`reportFormResult`) | yes |
+| Form submission | A form calls `reportFormResult` after it is sent. The site currently has no forms, so this stays at zero. | yes |
 | WhatsApp / phone / email click | `wa.me`/`whatsapp.com`, `tel:`, `mailto:` links | yes |
 | Booking click | Button-styled link or button whose text says book/schedule/register…, or `data-analytics-conversion="booking"` | yes |
 | CTA click | Any button-styled link or button (background or border, padding), or `data-analytics-cta` | no |

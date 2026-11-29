@@ -51,35 +51,6 @@ export interface PageMeta {
   path: string;
 }
 
-export interface FieldDef {
-  name: string;
-  label: string;
-  type: "text" | "email" | "tel" | "select" | "textarea";
-  required?: boolean;
-  autoComplete?: string;
-  options?: string[];
-  defaultValue?: string;
-  /** Full width on larger screens. */
-  wide?: boolean;
-}
-
-export interface ConsentDef {
-  name: string;
-  label: string;
-  required?: boolean;
-}
-
-export interface FormConfig {
-  source: string;
-  submitLabel: string;
-  successTitle: string;
-  successText: string;
-  whatsappMessage: string;
-  fields: FieldDef[];
-  consents?: ConsentDef[];
-  note?: string;
-}
-
 export interface TitledText {
   title: string;
   text: string;

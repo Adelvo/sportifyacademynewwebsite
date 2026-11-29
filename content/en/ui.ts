@@ -34,22 +34,4 @@ export const ui = {
     soundOff: "Turn sound off",
     todo: "[TODO: confirm with client: video link]",
   },
-  form: {
-    next: "Next",
-    back: "Back",
-    send: "Send",
-    sending: "Sending…",
-    stepOf: (step: number, total: number) => `Step ${step} of ${total}`,
-    required: "(required)",
-    selectPrompt: "Please choose",
-    privacyLink: "Read our Privacy Policy.",
-    errors: {
-      required: "Please fill in this field.",
-      choose: "Please choose one option.",
-      email: "Please enter a valid email address.",
-      phone: "Please enter a valid phone number, with country code.",
-      consent: "Please tick this box to continue.",
-      submit: "Sorry, we could not send your form. Please try again, or message us on WhatsApp.",
-    },
-  },
 };

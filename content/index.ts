@@ -8,7 +8,6 @@ export * from "./en/faq";
 export * from "./en/partners";
 export * from "./en/testimonials";
 export * from "./en/reviews";
-export * from "./en/forms";
 export * from "./en/whatsapp";
 export * from "./en/home";
 export * from "./en/kids";

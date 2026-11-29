@@ -44,8 +44,8 @@ Run `npm run todos` to see every marker still left in `/content`, with file and 
 
 ## 2. For the client's lawyer
 - [ ] Write the final Privacy Policy, Terms and Cookie Policy (`content/en/legal.ts`). The current text only says what each section should cover.
-- [ ] Children's data, including genetics: storage, consent, retention, and sending data to n8n and WhatsApp.
-- [ ] `/report` consent. The brief asked for one required box covering results and offers. It is built as two boxes: results (required) and offers (optional). Confirm this.
+- [ ] Children's data, including genetics: storage, consent, retention, and sending data by WhatsApp.
+- [ ] `/report` consent. The page no longer has a form: parents request the report on WhatsApp. Confirm how consent to receive results and offers is collected there.
 - [ ] Health and outcome claims, which may be regulated in UAE advertising. For example: "Fewer back and neck problems", and "Every child is built for one sport", and "Recover & fix pain".
 - [ ] Written permission to use partner names and logos.
 - [ ] Written consent for video testimonials and photos, especially of minors.
@@ -58,9 +58,6 @@ Run `npm run todos` to see every marker still left in `/content`, with file and 
 - [ ] **Open Graph image:** `public/og-image.png` is a simple generated image. Replace it with a branded one (1200 × 630).
 
 ## 4. Setup
-- [ ] Set `NEXT_PUBLIC_FORM_WEBHOOK_URL` in Vercel, then redeploy. The value is built into the site, so a change needs a new deploy. Until it is set, every form shows an error with a WhatsApp option.
-- [ ] In n8n, allow CORS requests from `https://sportify.academy` (POST, with the `Content-Type` header). The webhook must answer with a 2xx status, or forms show an error.
-- [ ] In n8n, add rate limiting. The webhook URL is visible in browser code.
 - [ ] Point the `sportify.academy` domain to Vercel.
 - [ ] After real photos are in, run Lighthouse again. See the note in `README.md`.
 - [ ] Add the Google Business Profile link if you want the rating to link to the reviews.

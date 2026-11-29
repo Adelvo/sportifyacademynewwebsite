@@ -9,7 +9,7 @@ export type Capture = (event: string, properties: Record<string, unknown>) => vo
 
 export const FORM_RESULT_EVENT = "sa:form-result";
 
-/** Called by the site's forms after the webhook answers. Safe to call when analytics is off. */
+/** For a form to call after it is sent. The site currently has no forms. Safe to call when analytics is off. */
 export function reportFormResult(formId: string, ok: boolean): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(FORM_RESULT_EVENT, { detail: { formId, ok } }));

@@ -18,7 +18,7 @@ npm run test:e2e      # end-to-end tests in Chrome (builds the site with test se
 npm run admin:hash    # create the admin password hash and session secret
 ```
 
-Copy `.env.example` to `.env.local` and set `NEXT_PUBLIC_FORM_WEBHOOK_URL`, plus the analytics values below.
+Copy `.env.example` to `.env.local` and set the analytics and admin values below. The public site needs no environment variables.
 
 ## Editing content
 
@@ -30,7 +30,6 @@ All wording, prices, FAQs, partners and figures are in `/content/en`.
 | Figures | `content/en/stats.ts` |
 | Parent FAQ | `content/en/faq.ts` |
 | B2B pages | `content/en/b2b/*.ts` |
-| Forms | `content/en/forms.ts` |
 | WhatsApp messages per page | `content/en/whatsapp.ts` |
 | Photos | `content/en/images.ts` and `public/placeholders/` (homepage hero: `public/hero/`) |
 | Videos | `content/en/testimonials.ts` |
@@ -39,15 +38,11 @@ All wording, prices, FAQs, partners and figures are in `/content/en`.
 Any text written as `[TODO: ...]` shows as an amber marker on the page. Delete the marker when the fact is confirmed.
 FAQ answers with a TODO are kept out of the FAQPage search data until then.
 
-## Form data
+## Contact
 
-Every form sends a JSON POST to the webhook. It includes the form fields, plus:
-
-- `source`: `booking-home`, `booking-assessments` (and so on for each page), `schools`, `nurseries`, `companies`, `clubs`, `report-qr` or `contact`
-- `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`, when present. UTMs from the landing page are kept for the whole visit.
-- `page` and `submitted_at`
-
-Forms show success only when the webhook answers with a 2xx status.
+The site has no forms. Every contact and booking button opens WhatsApp with a message pre-filled for that page
+(`content/en/whatsapp.ts`). The `/report` page (reached from the QR code after a school or nursery test) asks parents
+to request the report on WhatsApp. WhatsApp clicks are recorded as conversions in the analytics dashboard.
 
 ## Adding Arabic later
 

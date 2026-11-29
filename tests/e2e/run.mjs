@@ -135,6 +135,18 @@ try {
     assert(missing.status === 404, "404 status");
     assert((await missing.text()).includes("<footer"), "404 page keeps site chrome");
   });
+  await test("every WhatsApp and booking button opens a valid WhatsApp chat; no page has a form", async () => {
+    for (const p of ["/", "/test-my-child", "/train-with-us", "/adult", "/for-organisations", "/early-years-pe-conference", "/about", "/report", "/privacy", "/terms", "/cookies"]) {
+      const html = await (await fetch(`${BASE}${p}`)).text();
+      assert(!/<form[\s>]/.test(html), `${p} contains a form`);
+      const links = [...html.matchAll(/href="(https:\/\/wa\.me\/[^"]*)"/g)].map((m) => new URL(m[1].replaceAll("&amp;", "&")));
+      assert(links.length > 0, `${p} has no WhatsApp link`);
+      for (const url of links) {
+        assert(url.pathname === "/971542010201", `${p}: wrong WhatsApp number in ${url}`);
+        assert((url.searchParams.get("text") ?? "").trim().length > 10, `${p}: WhatsApp link without a message: ${url}`);
+      }
+    }
+  });
   await test("robots.txt disallows admin and API", async () => {
     const txt = await (await fetch(`${BASE}/robots.txt`)).text();
     assert(txt.includes("Disallow: /admin") && txt.includes("Disallow: /api/"), txt);
@@ -171,7 +183,6 @@ try {
   });
 
   console.log("\nTracking (after consent)");
-  let typedSecret = "";
   await test("accepting starts tracking: page views, engagement, sections, clicks", async () => {
     mock.reset();
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -206,23 +217,22 @@ try {
     await waitFor(() => mock.events.some((e) => e.event === "$pageview" && e.properties.$pathname === "/about"), "SPA pageview");
     await ctx.close();
   });
-  await test("forms: start and abandonment are tracked, values never leave the browser", async () => {
+  await test("/report: the WhatsApp request button opens a pre-filled chat and counts as a goal", async () => {
     const ctx = await browser.newContext();
-    await ctx.addInitScript(() => localStorage.setItem("sa_analytics_consent", JSON.stringify({ analytics: true, replay: true, v: 1, at: new Date().toISOString() })));
+    await ctx.addInitScript(() => localStorage.setItem("sa_analytics_consent", JSON.stringify({ analytics: true, replay: false, v: 1, at: new Date().toISOString() })));
     const page = await ctx.newPage();
     await page.goto(`${BASE}/report`);
-    // The honeypot field is ignored by the tracker on purpose, so use a real field.
-    const field = page.locator("form input:not([type=hidden]):not([type=checkbox]):not([name=confirm_url])").first();
-    await field.waitFor();
-    typedSecret = `Zq${Date.now()}Secret`;
-    await field.fill(typedSecret);
-    await sleep(500);
-    await page.goto(`${BASE}/`);
-    await waitFor(() => mock.events.some((e) => e.event === "form_abandon"), "form_abandon");
-    assert(mock.events.some((e) => e.event === "form_start"), "form_start");
-    const abandon = mock.events.find((e) => e.event === "form_abandon");
-    assert(abandon.properties.fields_touched >= 1 && typeof abandon.properties.last_field === "string", "abandon details");
-    assert(!mock.rawBodies.some((b) => b.includes(typedSecret)), "typed value found in a request body");
+    const button = page.getByRole("link", { name: "Request the report on WhatsApp" });
+    await button.waitFor();
+    const href = new URL(await button.getAttribute("href"));
+    assert(href.hostname === "wa.me" && href.pathname === "/971542010201", `WhatsApp link: ${href}`);
+    assert(/send me the report/.test(href.searchParams.get("text") ?? ""), "pre-filled report message");
+    assert((await button.getAttribute("target")) === "_blank", "opens in a new tab");
+    assert((await page.locator("form").count()) === 0, "no form on /report");
+    await sleep(1500);
+    await page.evaluate(() => document.querySelectorAll("a[href*='wa.me']").forEach((a) => a.addEventListener("click", (e) => e.preventDefault(), { once: true })));
+    await button.click();
+    await waitFor(() => mock.events.some((e) => e.event === "conversion" && e.properties.conversion_type === "whatsapp_click" && e.properties.path === "/report"), "report WhatsApp conversion");
     await ctx.close();
   });
   await test("mobile visitors are classified as mobile; WhatsApp clicks are goals", async () => {
@@ -348,10 +358,10 @@ try {
     await page.getByRole("cell", { name: /Hero/ }).first().waitFor();
     await shot(page, "06-page-detail");
   });
-  await test("conversions show the WhatsApp goal and the abandoned form", async () => {
+  await test("conversions show WhatsApp clicks as a goal, including from /report", async () => {
     await page.goto(`${BASE}/admin/analytics/conversions?range=7d`);
     await page.getByRole("cell", { name: /WhatsApp click/ }).first().waitFor();
-    await page.getByRole("cell", { name: /report-qr|\/report#form/ }).first().waitFor();
+    await page.getByText("/report").first().waitFor();
   });
   await test("heatmap draws over the live page preview", async () => {
     await page.goto(`${BASE}/admin/analytics/heatmaps?range=7d&path=%2F`);

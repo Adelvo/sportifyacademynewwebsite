@@ -3,7 +3,6 @@ import { AnalyticsProvider } from "@/components/analytics/AnalyticsProvider";
 import { ClosingSections } from "@/components/layout/ClosingSections";
 import { Footer } from "@/components/layout/Footer";
 import { Header } from "@/components/layout/Header";
-import { UtmCapture } from "@/components/layout/UtmCapture";
 import { WhatsAppButton } from "@/components/layout/WhatsAppButton";
 import { JsonLd } from "@/components/ui/JsonLd";
 import { ui } from "@/content";
@@ -20,7 +19,6 @@ export function SiteChrome({ children }: { children: ReactNode }) {
       >
         {ui.skipToContent}
       </a>
-      <UtmCapture />
       <Header />
       <main id="main">
         {children}
