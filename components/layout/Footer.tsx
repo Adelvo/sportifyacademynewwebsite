@@ -17,7 +17,7 @@ export function Footer() {
     { href: whatsappUrlForPath("/"), label: ui.whatsappLabel, Icon: WhatsAppIcon },
   ];
   return (
-    <footer className="bg-midnight text-on-midnight-soft">
+    <footer className="bg-midnight text-on-midnight-soft" data-analytics-section="footer">
       <Container className="grid grid-cols-1 gap-12 border-t border-white/10 py-16 sm:grid-cols-2 sm:gap-10 sm:py-14 lg:grid-cols-3">
         <div>
           <BrandLogo variant="light" alt={site.name} className="h-16 w-auto" />

@@ -18,3 +18,4 @@ export * from "./en/programmes";
 export * from "./en/about";
 export * from "./en/pages";
 export * from "./en/legal";
+export * from "./en/consent";

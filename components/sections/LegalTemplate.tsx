@@ -1,9 +1,10 @@
+import type { ReactNode } from "react";
 import { legalNotice } from "@/content";
 import type { LegalPage } from "@/content/types";
 import { Section } from "../ui/Section";
 import { Txt } from "../ui/Txt";
 
-export function LegalTemplate({ page }: { page: LegalPage }) {
+export function LegalTemplate({ page, children }: { page: LegalPage; children?: ReactNode }) {
   return (
     <Section>
       <h1 className="text-4xl sm:text-5xl">{page.heading}</h1>
@@ -19,6 +20,7 @@ export function LegalTemplate({ page }: { page: LegalPage }) {
             </p>
           </section>
         ))}
+        {children}
       </div>
     </Section>
   );

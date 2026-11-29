@@ -6,7 +6,7 @@ import styles from "./hero.module.css";
 export function HomeHero() {
   return (
     <div className={styles.wrap}>
-      <section className={styles.hero}>
+      <section className={styles.hero} data-analytics-section="hero">
         <Image
           src={images.heroBanner.src}
           alt={images.heroBanner.alt}

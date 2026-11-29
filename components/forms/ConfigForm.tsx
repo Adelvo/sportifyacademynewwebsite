@@ -3,6 +3,7 @@
 import { useId, useState, type FormEvent } from "react";
 import { ui } from "@/content";
 import type { FormConfig } from "@/content/types";
+import { reportFormResult } from "@/lib/analytics/client/interactions";
 import { HONEYPOT_NAME, submitForm } from "@/lib/submit";
 import { validateValue, withoutKey } from "@/lib/validate";
 import { buttonClass } from "../ui/Button";
@@ -43,6 +44,8 @@ export function ConfigForm({ config }: { config: FormConfig }) {
 
     setStatus("sending");
     const ok = await submitForm(config.source, payload, String(formData.get(HONEYPOT_NAME) ?? ""));
+    // Analytics records only that the form was sent or failed, never what was typed.
+    reportFormResult(config.source, ok);
     setStatus(ok ? "success" : "error");
   }
 
@@ -55,6 +58,8 @@ export function ConfigForm({ config }: { config: FormConfig }) {
   return (
     <form
       noValidate
+      data-analytics-form={config.source}
+      data-sensitive=""
       onSubmit={onSubmit}
       onChange={(event) => {
         const name = (event.target as unknown as HTMLInputElement).name;

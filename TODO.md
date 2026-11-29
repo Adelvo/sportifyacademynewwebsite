@@ -68,3 +68,12 @@ Run `npm run todos` to see every marker still left in `/content`, with file and 
 - [ ] **Partners background (`public/partners-band/team-panorama.webp`).** Blended from three site photos. Replace it with a real wide team photo (about 3280 × 900) when there is one.
 - [ ] **Autoplay video and privacy.** The "Why Sportify Academy?" video now loads from YouTube on scroll, without a click and without a consent step. Have the updated text on the cookies page and the need for consent checked.
 - [ ] **"Why Sportify Academy?" video as our own file.** Get the MP4 (YouTube Studio has a download option for your own videos, or use the editor's original) and play it with a plain video tag. This removes YouTube's overlays for good, and with them the poster workaround in `components/media/VideoSlot.tsx`, the skipped opening seconds and the privacy question above. YouTube's API policies also don't allow covering the player, which the workaround does.
+
+## 5. Analytics (see docs/ANALYTICS.md)
+- [ ] Create the PostHog project (EU region) and apply the project settings in docs/ANALYTICS.md → Setup (autocapture off, recordings with masked inputs, $0 billing limit).
+- [ ] Create a personal API key (query:read, action:read, action:write) and set the analytics and admin variables from `.env.example` in Vercel, then redeploy.
+- [ ] Run `npm run admin:hash` for the admin password. Keep the password in a password manager.
+- [ ] Open `/admin` once the site is live and check that every dashboard page loads against the real PostHog project.
+- [ ] Lawyer: review the new Analytics text on the Cookie Policy and the PostHog mention in the Privacy Policy (`content/en/legal.ts`). The open questions are in docs/ANALYTICS.md → Privacy policy updates.
+- [ ] Decide on "Discard client IP data" and GeoIP in PostHog (country data versus storing less). See docs/ANALYTICS.md → Known limitations.
+

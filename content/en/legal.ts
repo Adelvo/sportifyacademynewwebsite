@@ -28,7 +28,7 @@ export const privacyPage: LegalPage = {
     },
     {
       title: "Who receives data",
-      text: `Service providers such as form automation, WhatsApp and hosting, and any transfers outside the UAE. ${todo}`,
+      text: `Service providers such as form automation, WhatsApp and hosting, and any transfers outside the UAE. With consent, anonymous website analytics and session recordings are processed by PostHog (EU hosting); see the Cookie Policy. ${todo}`,
     },
     { title: "How long we keep data", text: `How long each type of data is kept. ${todo}` },
     { title: "Your rights", text: `How to see, correct or delete data, and how to withdraw consent. ${todo}` },
@@ -71,6 +71,9 @@ export const cookiesPage: LegalPage = {
       title: "Third-party content",
       text: `Pages with a map load it from Google Maps when a visitor scrolls near it. Most video players load only when a visitor presses the button. The video in the “Why Sportify Academy?” section on the homepage loads from YouTube and plays without sound when a visitor scrolls to it. These services may set their own cookies. ${todo}`,
     },
-    { title: "Analytics", text: `Add this section if analytics tools are added later. ${todo}` },
+    {
+      title: "Analytics",
+      text: `Only if you agree, this website uses PostHog analytics, hosted in the EU (Frankfurt). It stores a random visitor ID in a first-party cookie and in local storage (names starting with "ph_"), and your choice under "sa_analytics_consent". It records which pages and sections are viewed and for how long, how far pages are scrolled, where on the page clicks land, sampled mouse movement, page speed, and the referring website or campaign. If you also allow session recordings, some visits are recorded; everything typed into forms is hidden before it leaves your browser. Form contents, names, emails and phone numbers are never sent to analytics. Analytics stays off if your browser sends Do Not Track or Global Privacy Control. You can change or withdraw your choice below at any time. ${todo}`,
+    },
   ],
 };
