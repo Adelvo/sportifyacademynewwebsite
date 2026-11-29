@@ -4,7 +4,6 @@ import { customConversionsOrEmpty } from "@/lib/analytics/server/customConversio
 import { analyticsEnv, posthogConfigured } from "@/lib/analytics/server/env";
 import { rateLimit } from "@/lib/analytics/server/rateLimit";
 import { usage } from "@/lib/analytics/server/reports";
-import { verifyTestToken } from "@/lib/analytics/server/testSession";
 import type { TrackingLevel, TrackingStatus } from "@/lib/analytics/types";
 
 /**
@@ -36,12 +35,6 @@ export async function GET(request: Request) {
   });
   const { reason: _reason, ...publicStatus } = status;
   void _reason;
-  // TEMPORARY: end-to-end test sessions. The browser asks with ?test=1 so the CDN never mixes these
-  // answers with the public, cached one.
-  if (new URL(request.url).searchParams.has("test")) {
-    const run = verifyTestToken(request.headers.get("x-sa-test-token"));
-    return Response.json(run ? { ...publicStatus, test: { run } } : publicStatus, { headers: { "Cache-Control": "private, no-store" } });
-  }
   return Response.json(publicStatus, {
     headers: { "Cache-Control": "public, max-age=300, s-maxage=600, stale-while-revalidate=3600" },
   });

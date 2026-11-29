@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Covers the end-to-end test-session mechanism and the test-traffic exclusion (found during the production
-// end-to-end test, November 2026), plus the sitemap regression for /early-years-pe-conference.
+// Regression tests for issues found in the production end-to-end test against the real PostHog project
+// (November 2026), and the test-traffic exclusion that keeps that test data out of visitor reports.
 
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined }) }));
 const posthogMock = {
@@ -18,48 +18,6 @@ const posthogMock = {
 };
 vi.mock("posthog-js", () => ({ default: posthogMock }));
 
-const SECRET = "x".repeat(40);
-
-describe("test-session tokens", () => {
-  beforeEach(() => vi.stubEnv("ADMIN_SESSION_SECRET", SECRET));
-  afterEach(() => vi.unstubAllEnvs());
-
-  it("verifies genuine tokens and rejects forged, tampered, expired or over-long ones", async () => {
-    const { issueTestToken, verifyTestToken, TEST_TOKEN_MAX_MINUTES } = await import("@/lib/analytics/server/testSession");
-    const issued = issueTestToken(30)!;
-    expect(issued.run).toMatch(/^e2e-[0-9a-f]{12}$/);
-    expect(verifyTestToken(issued.token)).toBe(issued.run);
-    const [body, sig] = issued.token.split(".");
-    expect(verifyTestToken(`${body}.${sig.slice(0, -2)}AA`)).toBeNull();
-    const forgedBody = Buffer.from(JSON.stringify({ p: "sa-e2e", run: "e2e-000000000000", exp: Math.floor(Date.now() / 1000) + 600 })).toString("base64url");
-    expect(verifyTestToken(`${forgedBody}.${sig}`)).toBeNull();
-    expect(verifyTestToken(`${body}.${sig}.x`)).toBeNull();
-    expect(verifyTestToken("")).toBeNull();
-    expect(verifyTestToken(null)).toBeNull();
-    expect(verifyTestToken(issued.token, Date.now() + 31 * 60_000)).toBeNull();
-    // The lifetime is capped.
-    const long = issueTestToken(100_000)!;
-    expect(long.exp - Math.floor(Date.now() / 1000)).toBeLessThanOrEqual(TEST_TOKEN_MAX_MINUTES * 60);
-    // A different secret invalidates every token.
-    vi.stubEnv("ADMIN_SESSION_SECRET", "y".repeat(40));
-    expect(verifyTestToken(issued.token)).toBeNull();
-  });
-
-  it("is not interchangeable with an admin session", async () => {
-    const { issueTestToken } = await import("@/lib/analytics/server/testSession");
-    const { signSession, verifySession } = await import("@/lib/auth/session");
-    const { verifyTestToken } = await import("@/lib/analytics/server/testSession");
-    expect(await verifySession(issueTestToken(30)!.token, SECRET)).toBeNull();
-    const now = Math.floor(Date.now() / 1000);
-    expect(verifyTestToken(await signSession({ u: "admin", iat: now, exp: now + 600 }, SECRET))).toBeNull();
-  });
-
-  it("is not issued without a session secret", async () => {
-    vi.stubEnv("ADMIN_SESSION_SECRET", "short");
-    const { issueTestToken } = await import("@/lib/analytics/server/testSession");
-    expect(issueTestToken(30)).toBeNull();
-  });
-});
 
 describe("test-traffic exclusion in dashboard queries", () => {
   it("excludes tagged test events by default and isolates them on request", async () => {
@@ -75,7 +33,7 @@ describe("test-traffic exclusion in dashboard queries", () => {
   });
 });
 
-describe("tracker with a test token", () => {
+describe("tracker configuration and consent withdrawal", () => {
   async function load(env: Record<string, string>) {
     vi.resetModules();
     for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
@@ -93,54 +51,9 @@ describe("tracker with a test token", () => {
     localStorage.clear();
   });
 
-  it("still blocks automated browsers and unlisted hosts without a token", async () => {
-    const t = await load({ NEXT_PUBLIC_POSTHOG_KEY: "phc_test", NEXT_PUBLIC_ANALYTICS_HOSTS: "sportify.academy" });
-    expect(t.blockedReason()).toBe("host");
-  });
-
-  it("keeps every other guard when a token is present", async () => {
-    const t = await load({ NEXT_PUBLIC_POSTHOG_KEY: "phc_test", NEXT_PUBLIC_ANALYTICS_HOSTS: "sportify.academy" });
-    localStorage.setItem("sa_test_token", "anything");
-    expect(t.blockedReason()).toBeNull();
-    localStorage.setItem("sa_internal_traffic", "1");
-    expect(t.blockedReason()).toBe("internal");
-    localStorage.removeItem("sa_internal_traffic");
-    window.history.pushState({}, "", "/admin/analytics");
-    expect(t.blockedReason()).toBe("excluded-path");
-    window.history.pushState({}, "", "/?sa_preview=1");
-    expect(t.blockedReason()).toBe("preview");
-    window.history.pushState({}, "", "/");
-  });
-
-  it("never loads posthog-js when the server rejects the token", async () => {
-    const t = await load({ NEXT_PUBLIC_POSTHOG_KEY: "phc_test", NEXT_PUBLIC_ANALYTICS_HOSTS: "sportify.academy" });
-    localStorage.setItem("sa_test_token", "forged.token");
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ level: "full", replaySampleRate: 0, mouseTracking: true, customClickConversions: [] })));
-    vi.stubGlobal("fetch", fetchMock);
-    const c = new t.AnalyticsController();
-    await c.start(consent);
-    expect(fetchMock).toHaveBeenCalledWith("/api/analytics/status?test=1", expect.objectContaining({ headers: { "x-sa-test-token": "forged.token" } }));
-    expect(posthogMock.init).not.toHaveBeenCalled();
-    expect(c.active).toBe(false);
-  });
-
-  it("tags every event of a verified test session", async () => {
-    const t = await load({ NEXT_PUBLIC_POSTHOG_KEY: "phc_test", NEXT_PUBLIC_ANALYTICS_HOSTS: "sportify.academy" });
-    localStorage.setItem("sa_test_token", "valid.token");
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ level: "full", replaySampleRate: 0, mouseTracking: true, customClickConversions: [], test: { run: "e2e-abcdefabcdef" } }))));
-    const c = new t.AnalyticsController();
-    await c.start(consent);
-    expect(posthogMock.init).toHaveBeenCalledTimes(1);
-    const out = t.sanitizeEvent({ uuid: "1", event: "$pageview", properties: { $pathname: "/" } });
-    expect(out?.properties).toMatchObject({ sa_test: true, sa_test_run: "e2e-abcdefabcdef" });
-    // Only a verified test session lets posthog-js keep events from an automated browser.
-    expect(posthogMock.init.mock.calls[0][1].opt_out_useragent_filter).toBe(true);
-  });
-
   it("turns off every remote-controlled capture the site does not use (project settings cannot re-enable them)", async () => {
-    const t = await load({ NEXT_PUBLIC_POSTHOG_KEY: "phc_test", NEXT_PUBLIC_ANALYTICS_HOSTS: "sportify.academy" });
-    localStorage.setItem("sa_test_token", "valid.token");
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ level: "full", replaySampleRate: 0, mouseTracking: true, customClickConversions: [], test: { run: "e2e-abcdefabcdef" } }))));
+    const t = await load({ NEXT_PUBLIC_POSTHOG_KEY: "phc_test", NEXT_PUBLIC_ANALYTICS_HOSTS: "localhost" });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ level: "full", replaySampleRate: 0, mouseTracking: true, customClickConversions: [] }))));
     await new t.AnalyticsController().start(consent);
     const config = posthogMock.init.mock.calls[0][1];
     expect(config).toMatchObject({
@@ -155,6 +68,8 @@ describe("tracker with a test token", () => {
       disable_capture_url_hashes: true,
       session_recording: { recordHeaders: false, recordBody: false, maskAllInputs: true },
     });
+    // posthog-js's own bot filter stays on.
+    expect(config.opt_out_useragent_filter).toBeUndefined();
     // Regression (production end-to-end test, Nov 2026): recordings kept the raw landing URL with email, token and
     // phone parameters, because replay URLs bypass before_send.
     const mask = config.session_recording.maskCapturedNetworkRequestFn;
@@ -163,16 +78,6 @@ describe("tracker with a test token", () => {
     expect(mask({ name: "https://sportify.academy/reset/me@example.com", url: "https://sportify.academy/x?token=abc" })).toEqual({ name: "https://sportify.academy/reset/:redacted", url: "https://sportify.academy/x" });
   });
 
-  it("keeps posthog-js's bot filter for normal visitors", async () => {
-    const t = await load({ NEXT_PUBLIC_POSTHOG_KEY: "phc_test", NEXT_PUBLIC_ANALYTICS_HOSTS: "localhost" });
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ level: "full", replaySampleRate: 0, mouseTracking: true, customClickConversions: [] }))));
-    await new t.AnalyticsController().start(consent);
-    expect(posthogMock.init).toHaveBeenCalledTimes(1);
-    expect(posthogMock.init.mock.calls[0][1].opt_out_useragent_filter).toBeUndefined();
-  });
-
-  // Regression (production end-to-end test, Nov 2026): after withdrawal the ph_ cookie still held the original
-  // device ID (reset() keeps it) plus a newly stored anonymous ID.
   it("removes every PostHog identifier from the browser when consent is withdrawn", async () => {
     const t = await load({ NEXT_PUBLIC_POSTHOG_KEY: "phc_test", NEXT_PUBLIC_ANALYTICS_HOSTS: "localhost" });
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ level: "full", replaySampleRate: 0, mouseTracking: true, customClickConversions: [] }))));
@@ -199,11 +104,6 @@ describe("tracker with a test token", () => {
     expect(posthogMock.opt_in_capturing).toHaveBeenCalled();
   });
 
-  it("does not tag normal visitor events", async () => {
-    const t = await load({ NEXT_PUBLIC_POSTHOG_KEY: "phc_test" });
-    const out = t.sanitizeEvent({ uuid: "1", event: "$pageview", properties: { $pathname: "/" } });
-    expect(out?.properties.sa_test).toBeUndefined();
-  });
 });
 
 describe("PostHog query client", () => {

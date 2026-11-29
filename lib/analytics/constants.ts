@@ -120,8 +120,6 @@ export const STORAGE = {
   internal: "sa_internal_traffic",
   status: "sa_analytics_status",
   sessionEvents: "sa_session_events",
-  /** TEMPORARY: signed end-to-end test token (see lib/analytics/server/testSession.ts). */
-  testToken: "sa_test_token",
 } as const;
 
 export const CONSENT_VERSION = 1;

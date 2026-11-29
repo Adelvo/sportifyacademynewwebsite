@@ -20,18 +20,6 @@ const ALLOWED_HOSTS = (process.env.NEXT_PUBLIC_ANALYTICS_HOSTS ?? "")
 const STATUS_TTL_MS = 10 * 60 * 1000;
 const DEDUPE_MS = 1500;
 let initialized = false;
-/** TEMPORARY: run id of a server-verified end-to-end test session. Every event is then tagged `sa_test`. */
-let testRun: string | null = null;
-
-/** TEMPORARY: a test token placed in localStorage by an authorised end-to-end test. Verified by the server. */
-function testToken(): string | null {
-  try {
-    const token = window.localStorage.getItem(STORAGE.testToken);
-    return token && token.length < 400 ? token : null;
-  } catch {
-    return null;
-  }
-}
 
 /** Why tracking is off on this page, or null when it may run. Exported for tests and the consent UI. */
 export function blockedReason(): string | null {
@@ -46,26 +34,11 @@ export function blockedReason(): string | null {
   }
   if (isInternalBrowser()) return "internal";
   if (isExcludedPath(window.location.pathname)) return "excluded-path";
-  if (browserOptOut()) return "browser-opt-out";
-  // An end-to-end test session may run on any host and in automated browsers, but only once the server has
-  // verified its token (see loadStatus): without that, init() stops before posthog-js is loaded.
-  if (testToken()) return null;
   const host = window.location.hostname.toLowerCase();
   if (ALLOWED_HOSTS.length ? !ALLOWED_HOSTS.includes(host) : host === "localhost" || host === "127.0.0.1") return "host";
   if ((navigator as Navigator & { webdriver?: boolean }).webdriver) return "automation";
+  if (browserOptOut()) return "browser-opt-out";
   return null;
-}
-
-/** TEMPORARY: a test session asks the server to verify its token. Not cached, so an expired token stops at once. */
-async function loadTestStatus(token: string): Promise<TrackingStatus | null> {
-  try {
-    const response = await fetch("/api/analytics/status?test=1", { credentials: "omit", cache: "no-store", headers: { "x-sa-test-token": token } });
-    if (!response.ok) return null;
-    const status = (await response.json()) as TrackingStatus;
-    return status.test?.run ? status : null;
-  } catch {
-    return null;
-  }
 }
 
 async function loadStatus(): Promise<TrackingStatus> {
@@ -129,10 +102,6 @@ export function sanitizeEvent(event: CaptureResult | null): CaptureResult | null
   const pathname = typeof props.$pathname === "string" ? props.$pathname : window.location.pathname;
   if (isExcludedPath(pathname)) return null;
   if (event.event === "$pageview") props.paid_click_id = hasPaidClickId(window.location.search);
-  if (testRun) {
-    props.sa_test = true;
-    props.sa_test_run = testRun;
-  }
   for (const bag of [props, event.$set_once, event.$set, props.$set_once, props.$set] as (Record<string, unknown> | undefined)[]) {
     if (bag && typeof bag === "object") cleanBag(bag);
   }
@@ -208,24 +177,7 @@ export class AnalyticsController {
   }
 
   private async init(consent: ConsentState): Promise<void> {
-    const token = testToken();
-    let status: TrackingStatus;
-    if (token) {
-      const verified = await loadTestStatus(token);
-      // Invalid or expired token: behave exactly as without one (the host and automation checks apply).
-      if (!verified) {
-        testRun = null;
-        const host = window.location.hostname.toLowerCase();
-        const hostOk = ALLOWED_HOSTS.length ? ALLOWED_HOSTS.includes(host) : host !== "localhost" && host !== "127.0.0.1";
-        if (!hostOk || (navigator as Navigator & { webdriver?: boolean }).webdriver) return;
-        status = await loadStatus();
-      } else {
-        testRun = verified.test!.run;
-        status = verified;
-      }
-    } else {
-      status = await loadStatus();
-    }
+    const status = await loadStatus();
     if (status.level === "paused") return;
     this.status = status;
     const { default: posthog } = await import("posthog-js");
@@ -283,9 +235,6 @@ export class AnalyticsController {
         blockSelector: "[data-analytics-block-replay]",
       },
       before_send: sanitizeEvent,
-      // TEMPORARY: posthog-js drops events from automated browsers. A server-verified test session is an automated
-      // browser on purpose, so only it keeps them (PostHog then labels them $browser_type "bot", besides sa_test).
-      ...(testRun ? { opt_out_useragent_filter: true } : {}),
     });
   }
 
