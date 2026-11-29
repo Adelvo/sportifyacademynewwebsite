@@ -20,6 +20,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     trainPage,
     adultPage,
     organisationsPage,
+    organisationsPage.conference,
     about,
     privacyPage,
     termsPage,

@@ -20,6 +20,18 @@ const ALLOWED_HOSTS = (process.env.NEXT_PUBLIC_ANALYTICS_HOSTS ?? "")
 const STATUS_TTL_MS = 10 * 60 * 1000;
 const DEDUPE_MS = 1500;
 let initialized = false;
+/** TEMPORARY: run id of a server-verified end-to-end test session. Every event is then tagged `sa_test`. */
+let testRun: string | null = null;
+
+/** TEMPORARY: a test token placed in localStorage by an authorised end-to-end test. Verified by the server. */
+function testToken(): string | null {
+  try {
+    const token = window.localStorage.getItem(STORAGE.testToken);
+    return token && token.length < 400 ? token : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Why tracking is off on this page, or null when it may run. Exported for tests and the consent UI. */
 export function blockedReason(): string | null {
@@ -34,11 +46,26 @@ export function blockedReason(): string | null {
   }
   if (isInternalBrowser()) return "internal";
   if (isExcludedPath(window.location.pathname)) return "excluded-path";
+  if (browserOptOut()) return "browser-opt-out";
+  // An end-to-end test session may run on any host and in automated browsers, but only once the server has
+  // verified its token (see loadStatus): without that, init() stops before posthog-js is loaded.
+  if (testToken()) return null;
   const host = window.location.hostname.toLowerCase();
   if (ALLOWED_HOSTS.length ? !ALLOWED_HOSTS.includes(host) : host === "localhost" || host === "127.0.0.1") return "host";
   if ((navigator as Navigator & { webdriver?: boolean }).webdriver) return "automation";
-  if (browserOptOut()) return "browser-opt-out";
   return null;
+}
+
+/** TEMPORARY: a test session asks the server to verify its token. Not cached, so an expired token stops at once. */
+async function loadTestStatus(token: string): Promise<TrackingStatus | null> {
+  try {
+    const response = await fetch("/api/analytics/status?test=1", { credentials: "omit", cache: "no-store", headers: { "x-sa-test-token": token } });
+    if (!response.ok) return null;
+    const status = (await response.json()) as TrackingStatus;
+    return status.test?.run ? status : null;
+  } catch {
+    return null;
+  }
 }
 
 async function loadStatus(): Promise<TrackingStatus> {
@@ -102,6 +129,10 @@ export function sanitizeEvent(event: CaptureResult | null): CaptureResult | null
   const pathname = typeof props.$pathname === "string" ? props.$pathname : window.location.pathname;
   if (isExcludedPath(pathname)) return null;
   if (event.event === "$pageview") props.paid_click_id = hasPaidClickId(window.location.search);
+  if (testRun) {
+    props.sa_test = true;
+    props.sa_test_run = testRun;
+  }
   for (const bag of [props, event.$set_once, event.$set, props.$set_once, props.$set] as (Record<string, unknown> | undefined)[]) {
     if (bag && typeof bag === "object") cleanBag(bag);
   }
@@ -110,6 +141,41 @@ export function sanitizeEvent(event: CaptureResult | null): CaptureResult | null
   delete props.$el_text;
   sessionEventCount(true);
   return event;
+}
+
+/**
+ * Removes PostHog's identifiers from this browser: `ph_*` entries in local and session storage, and `ph_*`
+ * cookies on this host and its parent domains (posthog-js sets its cookie on the parent domain, e.g.
+ * .sportify.academy). The opt-out marker (`__ph_opt_in_out_*`) contains no identifier and is kept.
+ */
+export function clearPosthogStorage(): void {
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    try {
+      for (const key of Object.keys(storage)) if (key.startsWith("ph_")) storage.removeItem(key);
+    } catch {
+      /* storage blocked */
+    }
+  }
+  try {
+    const names = document.cookie
+      .split(";")
+      .map((c) => c.split("=")[0].trim())
+      .filter((name) => name.startsWith("ph_"));
+    const parts = window.location.hostname.split(".");
+    const domains = [""];
+    for (let i = 0; i < parts.length - 1; i += 1) domains.push(`; domain=.${parts.slice(i).join(".")}`);
+    for (const name of names) for (const domain of domains) document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/${domain}`;
+  } catch {
+    /* cookies blocked */
+  }
+}
+
+/** Sanitises URLs inside session recordings (see `maskCapturedNetworkRequestFn` in initPosthog). */
+export function maskRecordingUrl<T extends { name?: string; url?: string }>(request: T): T {
+  const out = { ...request };
+  if (typeof out.name === "string" && out.name) out.name = sanitizeUrl(out.name, window.location.origin);
+  if (typeof out.url === "string" && out.url) out.url = sanitizeUrl(out.url, window.location.origin);
+  return out;
 }
 
 export class AnalyticsController {
@@ -142,12 +208,30 @@ export class AnalyticsController {
   }
 
   private async init(consent: ConsentState): Promise<void> {
-    const status = await loadStatus();
+    const token = testToken();
+    let status: TrackingStatus;
+    if (token) {
+      const verified = await loadTestStatus(token);
+      // Invalid or expired token: behave exactly as without one (the host and automation checks apply).
+      if (!verified) {
+        testRun = null;
+        const host = window.location.hostname.toLowerCase();
+        const hostOk = ALLOWED_HOSTS.length ? ALLOWED_HOSTS.includes(host) : host !== "localhost" && host !== "127.0.0.1";
+        if (!hostOk || (navigator as Navigator & { webdriver?: boolean }).webdriver) return;
+        status = await loadStatus();
+      } else {
+        testRun = verified.test!.run;
+        status = verified;
+      }
+    } else {
+      status = await loadStatus();
+    }
     if (status.level === "paused") return;
     this.status = status;
     const { default: posthog } = await import("posthog-js");
     if (initialized) {
-      // Consent was withdrawn and given again in the same tab.
+      // Consent was withdrawn and given again in the same tab: store an identifier again and capture.
+      posthog.set_config({ persistence: "localStorage+cookie" });
       posthog.opt_in_capturing();
     } else {
       initialized = true;
@@ -183,12 +267,25 @@ export class AnalyticsController {
       respect_dnt: true,
       mask_personal_data_properties: true,
       disable_session_recording: true,
+      // Never record console output or network requests, whatever the PostHog project settings say
+      // (the project's "capture console logs" switch is on by default and would otherwise apply).
+      enable_recording_console_log: false,
+      // Fragments can hold tokens; they are never needed (pages are tracked by path).
+      disable_capture_url_hashes: true,
       session_recording: {
+        recordHeaders: false,
+        recordBody: false,
+        // Recordings carry page URLs outside before_send (rrweb meta "href", the first navigation entry).
+        // PostHog passes those through this function, so they get the same sanitising as event URLs.
+        maskCapturedNetworkRequestFn: maskRecordingUrl,
         maskAllInputs: true,
         maskTextSelector: "[data-sensitive], [data-sensitive] *, input, textarea, select",
         blockSelector: "[data-analytics-block-replay]",
       },
       before_send: sanitizeEvent,
+      // TEMPORARY: posthog-js drops events from automated browsers. A server-verified test session is an automated
+      // browser on purpose, so only it keeps them (PostHog then labels them $browser_type "bot", besides sa_test).
+      ...(testRun ? { opt_out_useragent_filter: true } : {}),
     });
   }
 
@@ -215,9 +312,13 @@ export class AnalyticsController {
     if (this.posthog) {
       this.posthog.stopSessionRecording();
       // reset() first: it clears stored state, including an opt-out, so the opt-out must come after it.
-      this.posthog.reset();
+      // `true` also replaces the device ID, which reset() otherwise keeps.
+      this.posthog.reset(true);
       this.posthog.opt_out_capturing();
+      // Keep nothing in the browser from now on, then remove what was stored (anonymous ID, device ID, session).
+      this.posthog.set_config({ persistence: "memory" });
     }
+    clearPosthogStorage();
     this.posthog = null;
   }
 

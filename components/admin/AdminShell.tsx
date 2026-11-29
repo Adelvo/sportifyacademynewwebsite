@@ -99,6 +99,23 @@ function FilterBar() {
           </select>
         </>
       )}
+      {!pathname.startsWith("/admin/analytics/settings") && (
+        <>
+          <label className="sr-only" htmlFor="sa-traffic">
+            Traffic
+          </label>
+          <select
+            id="sa-traffic"
+            value={filters.traffic}
+            onChange={(e) => set({ traffic: e.target.value === "test" ? "test" : null })}
+            className={`h-9 rounded-lg border px-2 text-sm font-semibold ${filters.traffic === "test" ? "border-amber-400 bg-amber-50 text-amber-950" : "border-line bg-white"}`}
+            title="Test traffic comes from authorised end-to-end tests and is never included in visitor numbers."
+          >
+            <option value="real">Visitors</option>
+            <option value="test">Test traffic only</option>
+          </select>
+        </>
+      )}
       <button
         type="button"
         onClick={() => {

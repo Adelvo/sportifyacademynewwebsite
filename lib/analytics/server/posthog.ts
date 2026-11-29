@@ -74,7 +74,10 @@ export async function hogql(name: string, query: string, limit?: number): Promis
   return withSlot(async () => {
     const body = (await request("/query/", {
       method: "POST",
-      body: JSON.stringify({ query: { kind: "HogQLQuery", query }, name: `sportify_dashboard_${name}` }),
+      // PostHog caches query results by query text for up to an hour. Queries whose text stays the same (the usage
+      // check for a whole billing period, "today" ranges) would keep returning an old answer, so the result is always
+      // recomputed. How often PostHog is asked is controlled by this app's own cache (server/cache.ts).
+      body: JSON.stringify({ query: { kind: "HogQLQuery", query }, name: `sportify_dashboard_${name}`, refresh: "force_blocking" }),
     })) as { results?: unknown[][]; columns?: string[] };
     const columns = body.columns ?? [];
     const rows = (body.results ?? []).map((values) => {

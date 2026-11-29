@@ -33,6 +33,19 @@ export function isStableId(id: string | null | undefined): id is string {
   return !/[:«»]/.test(id) && !/^_r_?/i.test(id) && id.length <= 60;
 }
 
+/**
+ * Heading text with a space between child elements and at line breaks. Headings built from separate parts
+ * (<span>For Kids</span><span>Find the right starting point</span>) would otherwise run together in textContent.
+ */
+function headingText(node: Node): string {
+  let out = "";
+  node.childNodes.forEach((child) => {
+    if (child.nodeType === 3) out += child.textContent ?? "";
+    else if (child.nodeType === 1) out += (child as Element).tagName === "BR" ? " " : ` ${headingText(child)} `;
+  });
+  return out;
+}
+
 function rawSectionKey(el: Element, index: number): string {
   const explicit = el.getAttribute(ATTR.section);
   if (explicit) return slug(explicit) || `section-${index + 1}`;
@@ -41,7 +54,7 @@ function rawSectionKey(el: Element, index: number): string {
   if (labelledBy && isStableId(labelledBy)) return slug(labelledBy);
   if (el.tagName === "FOOTER") return "footer";
   const heading = el.querySelector("h1, h2, h3");
-  const text = heading?.textContent ? slug(heading.textContent) : "";
+  const text = heading ? slug(headingText(heading)) : "";
   if (text) return text;
   return `section-${index + 1}`;
 }

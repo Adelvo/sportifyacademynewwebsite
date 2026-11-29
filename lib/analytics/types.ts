@@ -90,5 +90,7 @@ export interface TrackingStatus {
   mouseTracking: boolean;
   /** Custom click conversions defined in admin Settings: CSS selectors only. */
   customClickConversions: { name: string; selector: string }[];
+  /** TEMPORARY: present only when the request carried a valid end-to-end test token. */
+  test?: { run: string };
   reason?: string;
 }

@@ -14,14 +14,26 @@ import { hogql, int, str, strList, ts, type Row } from "./posthog";
 export const ROW_LIMIT = 50_000;
 const TTL = 5 * 60_000;
 
+/**
+ * "real" (default) leaves out test traffic: events tagged `sa_test` by authorised end-to-end test sessions.
+ * "test" shows only that test traffic, so test runs can be checked without mixing with visitor data.
+ */
+export type Traffic = "real" | "test";
+
 export interface Span {
   from: Date;
   to: Date;
+  /** Cache key. Must differ between traffic modes (see `span()` in reports.ts). */
   key: string;
+  traffic?: Traffic;
+}
+
+export function trafficFilter(traffic: Traffic = "real"): string {
+  return traffic === "test" ? "isNotNull(properties.sa_test)" : "isNull(properties.sa_test)";
 }
 
 function where(span: Span, extra = ""): string {
-  return `timestamp >= ${ts(span.from)} AND timestamp < ${ts(span.to)}${extra ? ` AND ${extra}` : ""}`;
+  return `timestamp >= ${ts(span.from)} AND timestamp < ${ts(span.to)} AND ${trafficFilter(span.traffic)}${extra ? ` AND ${extra}` : ""}`;
 }
 
 export interface Dataset<T> {
@@ -226,7 +238,7 @@ export function returningIds(span: Span, lookbackDays: number, options: { fresh?
       const { rows } = await hogql(
         "returning",
         `SELECT DISTINCT distinct_id FROM events
-        WHERE event = '$pageview' AND timestamp >= ${ts(since)} AND timestamp < ${ts(span.from)}
+        WHERE event = '$pageview' AND timestamp >= ${ts(since)} AND timestamp < ${ts(span.from)} AND ${trafficFilter(span.traffic)}
           AND distinct_id IN (SELECT DISTINCT distinct_id FROM events WHERE event = '$pageview' AND ${where(span)})
         LIMIT ${ROW_LIMIT}`,
       );
@@ -259,16 +271,16 @@ export function recordedSessions(span: Span, options: { fresh?: boolean } = {}):
 }
 
 /** Events in the last 30 minutes, newest first. Cached briefly so polling stays cheap. */
-export function realtimeEvents(now: Date): Promise<RealtimeEvent[]> {
+export function realtimeEvents(now: Date, traffic: Traffic = "real"): Promise<RealtimeEvent[]> {
   const since = new Date(now.getTime() - 30 * 60_000);
-  return cached(`rt:${Math.floor(now.getTime() / 15_000)}`, 15_000, async () => {
+  return cached(`rt:${traffic}:${Math.floor(now.getTime() / 15_000)}`, 15_000, async () => {
     const { rows } = await hogql(
       "realtime",
       `SELECT timestamp, event, distinct_id, properties.$session_id AS sid, properties.$pathname AS pathname, properties.path AS path,
         properties.conversion_type AS conversion_type, properties.label AS label, properties.$referring_domain AS ref_domain,
         properties.utm_source AS utm_source, properties.utm_medium AS utm_medium, properties.$viewport_width AS vw,
         properties.device_type AS device_type, properties.$geoip_country_name AS country
-      FROM events WHERE timestamp >= ${ts(since)} AND event != '$pageleave'
+      FROM events WHERE timestamp >= ${ts(since)} AND event != '$pageleave' AND ${trafficFilter(traffic)}
       ORDER BY timestamp DESC LIMIT 2000`,
     );
     return rows.map((r) => ({

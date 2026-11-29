@@ -373,6 +373,12 @@ try {
       await page.getByRole("radio", { name: type, exact: true }).click();
       await sleep(700);
       assert(!(await page.getByText("could not be drawn").isVisible()), `${type} failed to draw`);
+      // Regression (production end-to-end test, Nov 2026): labels and boxes of wide sections widened the previewed page.
+      const widths = await page.evaluate(() => {
+        const f = document.querySelector("iframe[title='Preview of /']");
+        return { frame: f.clientWidth, page: f.contentDocument.documentElement.scrollWidth };
+      });
+      assert(widths.page <= widths.frame + 1, `${type} overlay widened the preview: ${widths.page}px in a ${widths.frame}px frame`);
       await shot(page, `07-heatmap-${type.toLowerCase().replace(/ /g, "-")}`);
     }
     const sections = await frame.locator("#sa-heatmap-root .sa-label").count();

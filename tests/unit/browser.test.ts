@@ -64,6 +64,14 @@ afterEach(() => {
 });
 
 describe("stable identifiers", () => {
+  // Regression (production end-to-end test, Nov 2026): headings made of separate parts ran together
+  // ("for-kidsfind-the-right-starting-point").
+  it("separates the parts of a heading when naming a section", () => {
+    document.body.innerHTML = `<main><section><h2><span><svg></svg>For Kids</span><span>Find the right starting point</span></h2></section>
+      <section><h2>Line one<br>line two</h2></section><section><h2>Plain <em>emphasis</em> heading</h2></section></main>`;
+    expect(findSections(document).map((s) => s.key)).toEqual(["for-kids-find-the-right-starting-point", "line-one-line-two", "plain-emphasis-heading"]);
+  });
+
   it("finds outermost sections with stable, unique keys", () => {
     const keys = findSections(document).map((s) => s.key);
     expect(keys).toEqual(["hero", "prices", "faq-title", "why-sportify-academy", "why-sportify-academy-2", "section-6", "footer"]);
@@ -112,6 +120,47 @@ describe("engagement tracking", () => {
     };
     return { tracker, sent, advance, sections: findSections(document) };
   }
+
+  // Regression (production end-to-end test, Nov 2026): on client-side navigation Next.js renders the next page
+  // before the page view ends. The browser then clamps the scroll position to the shorter new page and fires a
+  // scroll event, and the final snapshot measured the new page: "/" scrolled to 60% was reported as 100%.
+  it("measures the page being left, not the next page that is already rendered", async () => {
+    vi.useFakeTimers();
+    const doc = document.documentElement;
+    let height = 6000;
+    let scrollY = 0;
+    Object.defineProperty(doc, "scrollHeight", { get: () => height, configurable: true });
+    Object.defineProperty(window, "scrollY", { get: () => scrollY, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 900, configurable: true });
+    window.history.pushState({}, "", "/");
+    const sent: EngagementPayload[] = [];
+    const tracker = new PageEngagement({ path: "/", level: "full", mouseTracking: true, send: (p) => sent.push(p) });
+    tracker.start();
+    scrollY = 2700; // (2700 + 900) / 6000 = 60%
+    window.dispatchEvent(new Event("scroll"));
+    await vi.advanceTimersByTimeAsync(50);
+    const mid = tracker.buildPayload(false);
+    expect(mid.max_scroll_pct).toBe(60);
+    const heroTop = mid.sections.find((x) => x.id === "hero")!.top;
+    // Navigation: the URL changes, the next page (2000 px) replaces the DOM, the scroll position is clamped.
+    window.history.pushState({}, "", "/about");
+    height = 2000;
+    scrollY = 1100;
+    document.querySelector("main")!.innerHTML = "<section id='next-page'><h2>Next</h2></section>";
+    window.dispatchEvent(new Event("scroll"));
+    await vi.advanceTimersByTimeAsync(600);
+    tracker.finish();
+    const final = sent.at(-1)!;
+    expect(final.max_scroll_pct).toBe(60);
+    expect(final.page_h).toBe(6000);
+    expect(final.sections.map((x) => x.id)).not.toContain("next-page");
+    expect(final.sections.find((x) => x.id === "hero")!.top).toBe(heroTop);
+    window.history.pushState({}, "", "/");
+    // @ts-expect-error restore jsdom defaults
+    delete doc.scrollHeight;
+    // @ts-expect-error restore jsdom defaults
+    delete window.scrollY;
+  });
 
   it("counts active time only for visible sections, while the tab is visible", () => {
     const { tracker, advance, sections } = setup();

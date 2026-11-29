@@ -62,13 +62,13 @@ async function core(span: data.Span, opts: Opts, withReturning = true): Promise<
   };
 }
 
-function span(range: DateRange): data.Span {
-  return { from: range.from, to: range.to, key: range.key };
+function span(range: DateRange, traffic: data.Traffic = "real"): data.Span {
+  return { from: range.from, to: range.to, key: `${traffic}:${range.key}`, traffic };
 }
 
-function previousSpan(range: DateRange): data.Span | null {
+function previousSpan(range: DateRange, traffic: data.Traffic = "real"): data.Span | null {
   if (!range.previous) return null;
-  return { ...range.previous, key: `prev:${range.key}` };
+  return { ...range.previous, key: `${traffic}:prev:${range.key}`, traffic };
 }
 
 function filterDevice(c: Core, device: DeviceType | "all"): Core {
@@ -93,15 +93,17 @@ export interface ReportParams {
   path?: string;
   filter?: SessionFilter;
   funnel?: FunnelStep[];
+  /** "real" (default) excludes test traffic; "test" shows only test traffic. */
+  traffic?: data.Traffic;
   opts: Opts;
 }
 
 export async function overviewReport(p: ReportParams) {
-  const prevSpan = previousSpan(p.range);
+  const prevSpan = previousSpan(p.range, p.traffic);
   const [current, previous, realtime] = await Promise.all([
-    core(span(p.range), p.opts).then((c) => filterDevice(c, p.device)),
+    core(span(p.range, p.traffic), p.opts).then((c) => filterDevice(c, p.device)),
     prevSpan ? core(prevSpan, p.opts, false).then((c) => filterDevice(c, p.device)) : Promise.resolve(null),
-    realtimeLite(),
+    realtimeLite(p.traffic),
   ]);
   const k = kpis(current.sessions, current.totals, p.range);
   const prevK = previous ? kpis(previous.sessions, previous.totals, p.range) : null;
@@ -119,23 +121,23 @@ export async function overviewReport(p: ReportParams) {
   };
 }
 
-async function realtimeLite(): Promise<number | null> {
+async function realtimeLite(traffic?: data.Traffic): Promise<number | null> {
   try {
-    const events = await data.realtimeEvents(new Date());
+    const events = await data.realtimeEvents(new Date(), traffic);
     return realtimeReport(events, Date.now()).activeVisitors;
   } catch {
     return null;
   }
 }
 
-export async function realtime() {
+export async function realtime(traffic?: data.Traffic) {
   const now = new Date();
-  const events = await data.realtimeEvents(now);
+  const events = await data.realtimeEvents(now, traffic);
   return realtimeReport(events, now.getTime(), analyticsEnv().siteHost);
 }
 
 export async function visitorsReport(p: ReportParams) {
-  const c = filterDevice(await core(span(p.range), p.opts), p.device);
+  const c = filterDevice(await core(span(p.range, p.traffic), p.opts), p.device);
   const k = kpis(c.sessions, c.totals, p.range);
   const series = timeseries(c.pageviews, c.sessions, p.range);
   // Visits per bucket from new and from returning visitors.
@@ -150,7 +152,7 @@ export async function visitorsReport(p: ReportParams) {
 }
 
 export async function pagesReport(p: ReportParams) {
-  const c = filterDevice(await core(span(p.range), p.opts), p.device);
+  const c = filterDevice(await core(span(p.range, p.traffic), p.opts), p.device);
   const pages = pageStats(c.pageviews, c.engagement, c.sessions, c.interactions);
   const tracked = new Set(pages.map((x) => x.path));
   // Public pages with no visits yet are listed with zeros, so nothing is silently missing.
@@ -179,7 +181,7 @@ export async function pagesReport(p: ReportParams) {
 }
 
 export async function pageReport(p: ReportParams & { path: string }) {
-  const [c, detailed] = await Promise.all([core(span(p.range), p.opts), data.pageEngagement(span(p.range), p.path, p.opts)]);
+  const [c, detailed] = await Promise.all([core(span(p.range, p.traffic), p.opts), data.pageEngagement(span(p.range, p.traffic), p.path, p.opts)]);
   const f = filterDevice(c, p.device);
   const eng = dedupeEngagement(detailed.rows).filter((e) => p.device === "all" || e.device === p.device);
   const detail = pageDetail(p.path, f.pageviews, eng, f.sessions, f.interactions);
@@ -189,12 +191,12 @@ export async function pageReport(p: ReportParams & { path: string }) {
 }
 
 export async function sectionsReport(p: ReportParams) {
-  const c = filterDevice(await core(span(p.range), p.opts), p.device);
+  const c = filterDevice(await core(span(p.range, p.traffic), p.opts), p.device);
   return { sections: sectionStats(c.engagement, c.sessions, c.interactions, p.path), notes: c.notes };
 }
 
 export async function heatmapReport(p: ReportParams & { path: string }) {
-  const [c, detailed] = await Promise.all([core(span(p.range), p.opts, false), data.pageEngagement(span(p.range), p.path, p.opts)]);
+  const [c, detailed] = await Promise.all([core(span(p.range, p.traffic), p.opts, false), data.pageEngagement(span(p.range, p.traffic), p.path, p.opts)]);
   return {
     ...heatmapData(p.path, p.device, dedupeEngagement(detailed.rows), c.sessions),
     notes: { truncated: detailed.truncated, rowLimit: 20_000 },
@@ -203,8 +205,8 @@ export async function heatmapReport(p: ReportParams & { path: string }) {
 
 export async function recordingsReport(p: ReportParams) {
   const [c, recorded] = await Promise.all([
-    core(span(p.range), p.opts).then((x) => filterDevice(x, p.device)),
-    data.recordedSessions(span(p.range), p.opts),
+    core(span(p.range, p.traffic), p.opts).then((x) => filterDevice(x, p.device)),
+    data.recordedSessions(span(p.range, p.traffic), p.opts),
   ]);
   const filtered = filterSessions(c.sessions, p.filter ?? "all");
   const env = analyticsEnv();
@@ -240,27 +242,27 @@ export async function recordingsReport(p: ReportParams) {
 }
 
 export async function journeysReport(p: ReportParams) {
-  const c = filterDevice(await core(span(p.range), p.opts), p.device);
+  const c = filterDevice(await core(span(p.range, p.traffic), p.opts), p.device);
   return { ...journeys(c.sessions, p.funnel?.length ? p.funnel : DEFAULT_FUNNEL), notes: c.notes };
 }
 
 export async function conversionsReportFor(p: ReportParams) {
-  const c = filterDevice(await core(span(p.range), p.opts), p.device);
+  const c = filterDevice(await core(span(p.range, p.traffic), p.opts), p.device);
   return { ...conversionsReport(c.interactions, c.sessions, p.range, pageRules(c.custom)), custom: c.custom, notes: c.notes };
 }
 
 export async function sourcesReportFor(p: ReportParams) {
-  const c = filterDevice(await core(span(p.range), p.opts), p.device);
+  const c = filterDevice(await core(span(p.range, p.traffic), p.opts), p.device);
   return { ...sourcesReport(c.sessions), notes: c.notes };
 }
 
 export async function performanceReportFor(p: ReportParams) {
-  const c = filterDevice(await core(span(p.range), p.opts), p.device);
+  const c = filterDevice(await core(span(p.range, p.traffic), p.opts), p.device);
   return { ...performanceReport(c.engagement, c.interactions, c.sessions), notes: c.notes };
 }
 
 export async function insightsReport(p: ReportParams) {
-  const c = filterDevice(await core(span(p.range), p.opts), p.device);
+  const c = filterDevice(await core(span(p.range, p.traffic), p.opts), p.device);
   const pages = pageStats(c.pageviews, c.engagement, c.sessions, c.interactions);
   const k = kpis(c.sessions, c.totals, p.range);
   const elements = Array.from(groupBy(c.engagement, (e) => e.path), ([path, rows]) => elementStats(rows).map((el) => ({ ...el, path }))).flat();
@@ -278,7 +280,7 @@ export async function insightsReport(p: ReportParams) {
 
 /** Tracked pages (for selectors): public pages plus any path seen in the range. */
 export async function pageList(p: ReportParams) {
-  const pv = await data.pageviews(span(p.range), p.opts);
+  const pv = await data.pageviews(span(p.range, p.traffic), p.opts);
   const counts = new Map<string, number>();
   for (const row of pv.rows) counts.set(row.path, (counts.get(row.path) ?? 0) + 1);
   for (const path of PUBLIC_PAGES) if (!counts.has(path)) counts.set(path, 0);

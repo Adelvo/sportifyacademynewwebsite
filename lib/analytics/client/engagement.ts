@@ -81,6 +81,13 @@ export class PageEngagement {
   private rescanTimer: ReturnType<typeof setTimeout> | null = null;
   private scrollFrame = 0;
   private readonly cleanups: (() => void)[] = [];
+  /**
+   * The pathname this page view belongs to. On client-side navigation Next.js renders the next page before the
+   * tracker ends this page view, so every measurement first checks that the document still shows this page.
+   */
+  private readonly startPath = typeof window === "undefined" ? "" : window.location.pathname;
+  /** Page height and section positions, last measured while the document still showed this page. */
+  private geometry: { pageH: number; sections: Map<string, { top: number; h: number }> } = { pageH: 1, sections: new Map() };
 
   constructor(opts: EngagementOptions) {
     this.opts = opts;
@@ -93,6 +100,7 @@ export class PageEngagement {
   start(): void {
     this.scanSections();
     this.updateScroll();
+    this.measure();
     this.timer = setInterval(() => this.tick(), ENGAGEMENT.tickMs);
 
     const onInput = () => {
@@ -148,9 +156,10 @@ export class PageEngagement {
     // Sections can render late (client components, lazy content). Rescan when the main content changes.
     const main = document.querySelector("main") ?? document.body;
     this.domObserver = new MutationObserver(() => {
-      if (this.rescanTimer) return;
+      if (this.rescanTimer || !this.onOwnPage()) return;
       this.rescanTimer = setTimeout(() => {
         this.rescanTimer = null;
+        if (!this.onOwnPage()) return;
         this.scanSections();
       }, 500);
     });
@@ -194,14 +203,13 @@ export class PageEngagement {
   }
 
   buildPayload(final: boolean): EngagementPayload {
-    const doc = document.documentElement;
-    const pageH = Math.max(doc.scrollHeight, 1);
-    const scrollY = window.scrollY;
+    this.measure();
+    const pageH = this.geometry.pageH;
     let lastSection = "";
     let bestVisible = 0;
-    const sections = this.sections.map(({ key, el }) => {
+    const sections = this.sections.map(({ key }) => {
       const state = this.stateFor(key);
-      const rect = el.getBoundingClientRect();
+      const geo = this.geometry.sections.get(key) ?? { top: 0, h: 0 };
       if (state.visiblePx > bestVisible) {
         bestVisible = state.visiblePx;
         lastSection = key;
@@ -211,8 +219,8 @@ export class PageEngagement {
         ms: Math.round(state.ms),
         c: state.clicks,
         r: (state.reached ? 1 : 0) as 0 | 1,
-        top: round(clamp01((rect.top + scrollY) / pageH)),
-        h: round(clamp01(rect.height / pageH)),
+        top: geo.top,
+        h: geo.h,
       };
     });
     return {
@@ -286,13 +294,39 @@ export class PageEngagement {
     const elapsed = Math.min(now - this.lastTick, ENGAGEMENT.tickMs * 2);
     this.lastTick = now;
     if (elapsed <= 0 || this.finished) return;
+    this.measure();
     if (document.visibilityState !== "visible") return;
     if (now - this.lastInput > ENGAGEMENT.inactivityMs) return;
     this.activeMs += elapsed;
     for (const state of this.sectionState.values()) if (state.inView) state.ms += elapsed;
   }
 
+  /** False once the document shows another page (client-side navigation in progress). */
+  private onOwnPage(): boolean {
+    return window.location.pathname === this.startPath;
+  }
+
+  /** Records page height and section positions while this page is still shown. */
+  private measure(): void {
+    if (!this.onOwnPage()) return;
+    const pageH = Math.max(document.documentElement.scrollHeight, 1);
+    const scrollY = window.scrollY;
+    const sections = new Map<string, { top: number; h: number }>();
+    for (const { key, el } of this.sections) {
+      if (!el.isConnected) {
+        const previous = this.geometry.sections.get(key);
+        if (previous) sections.set(key, previous);
+        continue;
+      }
+      const rect = el.getBoundingClientRect();
+      sections.set(key, { top: round(clamp01((rect.top + scrollY) / pageH)), h: round(clamp01(rect.height / pageH)) });
+    }
+    this.geometry = { pageH, sections };
+  }
+
   private updateScroll(): void {
+    // The next page's DOM can be in place before this page view ends; its height must not count for this page.
+    if (!this.onOwnPage()) return;
     const doc = document.documentElement;
     const height = Math.max(doc.scrollHeight, 1);
     const pct = Math.min(100, ((window.scrollY + window.innerHeight) / height) * 100);

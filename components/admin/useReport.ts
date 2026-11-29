@@ -10,6 +10,8 @@ export interface Filters {
   from: string;
   to: string;
   device: string;
+  /** "real" (visitors) or "test" (end-to-end test traffic only). */
+  traffic: string;
 }
 
 /** Date range and device filters live in the URL, so they persist across pages and can be shared. */
@@ -22,6 +24,7 @@ export function useFilters() {
     from: sp.get("from") ?? "",
     to: sp.get("to") ?? "",
     device: sp.get("device") ?? "all",
+    traffic: sp.get("traffic") === "test" ? "test" : "real",
   };
   const set = useCallback(
     (patch: Record<string, string | null | undefined>) => {
@@ -38,7 +41,7 @@ export function useFilters() {
   /** Query string with the shared filters, for links between dashboard pages. */
   const shared = useMemo(() => {
     const q = new URLSearchParams();
-    for (const key of ["range", "from", "to", "device"]) {
+    for (const key of ["range", "from", "to", "device", "traffic"]) {
       const v = sp.get(key);
       if (v) q.set(key, v);
     }
@@ -77,6 +80,8 @@ export function useReport<T>(
   const [state, setState] = useState<Omit<ReportState<T>, "refresh"> & { key: string }>({ key: "", data: null, meta: null, error: null, code: null, loading: false, refreshing: false });
   const query = useMemo(() => {
     const q = new URLSearchParams();
+    // The traffic choice applies even to reports that ignore the date and device filters (real-time).
+    if (filters.traffic === "test") q.set("traffic", "test");
     if (!options.ignoreFilters) {
       q.set("range", filters.range);
       if (filters.range === "custom") {
@@ -87,7 +92,7 @@ export function useReport<T>(
     }
     for (const [k, v] of Object.entries(JSON.parse(extraKey) as Record<string, string | null | undefined>)) if (v) q.set(k, v);
     return q.toString();
-  }, [filters.range, filters.from, filters.to, filters.device, extraKey, options.ignoreFilters]);
+  }, [filters.range, filters.from, filters.to, filters.device, filters.traffic, extraKey, options.ignoreFilters]);
   const abortRef = useRef<AbortController | null>(null);
 
   const key = `${report}?${query}`;

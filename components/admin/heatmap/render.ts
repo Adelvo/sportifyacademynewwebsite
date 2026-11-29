@@ -65,7 +65,7 @@ function ensureRoot(doc: Document): { root: HTMLDivElement; fixedRoot: HTMLDivEl
     // intro uses scroll-driven animations, which break if their duration is overridden.
     style.textContent = `*,*::before,*::after{transition:none!important;scroll-behavior:auto!important}
       #${ROOT_ID},#${ROOT_ID}-fixed{pointer-events:none;z-index:2147483646}
-      #${ROOT_ID} .sa-label,#${ROOT_ID}-fixed .sa-label{position:absolute;font:600 12px/1.3 system-ui,sans-serif;color:#fff;background:rgba(10,31,51,.88);padding:4px 8px;border-radius:6px;white-space:nowrap}`;
+      #${ROOT_ID} .sa-label,#${ROOT_ID}-fixed .sa-label{position:absolute;font:600 12px/1.3 system-ui,sans-serif;color:#fff;background:rgba(10,31,51,.88);padding:4px 8px;border-radius:6px;white-space:nowrap;max-width:min(360px,calc(100vw - 16px));overflow:hidden;text-overflow:ellipsis;box-sizing:border-box}`;
     doc.head.appendChild(style);
     root = doc.createElement("div");
     root.id = ROOT_ID;
@@ -160,9 +160,12 @@ function label(parent: HTMLElement, text: string, x: number, y: number) {
   const el = parent.ownerDocument.createElement("div");
   el.className = "sa-label";
   el.textContent = text;
-  el.style.left = `${x}px`;
+  el.style.left = `${Math.max(0, x)}px`;
   el.style.top = `${y}px`;
   parent.appendChild(el);
+  // Keep the label inside the page width, so it never widens the previewed page.
+  const maxLeft = parent.ownerDocument.documentElement.clientWidth - el.offsetWidth - 8;
+  if (x > maxLeft) el.style.left = `${Math.max(0, maxLeft)}px`;
 }
 
 function pct(v: number) {
@@ -172,9 +175,14 @@ function pct(v: number) {
 function sectionBox(parent: HTMLElement, r: { x: number; y: number; w: number; h: number }, t: number, opacity: number, text: string) {
   const [cr, cg, cb] = heatColor(t);
   const box = parent.ownerDocument.createElement("div");
-  box.style.cssText = `position:absolute;left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;background:rgba(${cr},${cg},${cb},${0.15 + 0.5 * t * opacity});outline:2px solid rgba(${cr},${cg},${cb},${0.9 * opacity});outline-offset:-2px;`;
+  // Sections wider than the page (carousel tracks clipped by overflow) are drawn only within the page width,
+  // so the overlay never widens the previewed page.
+  const pageW = parent.ownerDocument.documentElement.clientWidth;
+  const left = Math.max(0, r.x);
+  const width = Math.max(0, Math.min(r.x + r.w, pageW) - left);
+  box.style.cssText = `position:absolute;left:${left}px;top:${r.y}px;width:${width}px;height:${r.h}px;background:rgba(${cr},${cg},${cb},${0.15 + 0.5 * t * opacity});outline:2px solid rgba(${cr},${cg},${cb},${0.9 * opacity});outline-offset:-2px;`;
   parent.appendChild(box);
-  label(parent, text, r.x + 12, r.y + 12);
+  label(parent, text, left + 12, r.y + 12);
 }
 
 export function clearHeatmap(doc: Document) {
@@ -189,6 +197,9 @@ export function renderHeatmap(iframe: HTMLIFrameElement, data: HeatmapData, opti
   const { root, fixedRoot } = ensureRoot(doc);
   root.replaceChildren();
   fixedRoot.replaceChildren();
+  // Measure the page itself: the overlay keeps its previous size until reset, which would feed back into scrollWidth.
+  root.style.width = "0px";
+  root.style.height = "0px";
   const docW = doc.documentElement.scrollWidth;
   const docH = doc.documentElement.scrollHeight;
   root.style.width = `${docW}px`;

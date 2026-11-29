@@ -11,6 +11,7 @@ export function ExportButton({ dataset, label = "Export CSV", extra = {} }: { da
     if (filters.to) q.set("to", filters.to);
   }
   if (filters.device !== "all") q.set("device", filters.device);
+  if (filters.traffic === "test") q.set("traffic", "test");
   for (const [k, v] of Object.entries(extra)) if (v) q.set(k, v);
   return (
     <a

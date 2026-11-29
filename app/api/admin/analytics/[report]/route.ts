@@ -4,7 +4,7 @@ import * as reports from "@/lib/analytics/server/reports";
 
 const REPORTS = {
   overview: reports.overviewReport,
-  realtime: () => reports.realtime(),
+  realtime: (p) => reports.realtime(p.traffic),
   visitors: reports.visitorsReport,
   pages: reports.pagesReport,
   page: (p) => {

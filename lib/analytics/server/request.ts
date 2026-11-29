@@ -45,7 +45,8 @@ export function parseParams(url: URL): ReportParams {
   if (path !== undefined && !isValidPath(path)) throw new BadRequest("Invalid page path");
   const filterRaw = sp.get("filter") ?? "all";
   const filter = (SESSION_FILTERS as readonly string[]).includes(filterRaw) ? (filterRaw as SessionFilter) : "all";
-  return { range, device, path, filter, funnel: parseFunnel(sp.get("funnel")), opts: { fresh: sp.get("fresh") === "1" } };
+  const traffic = sp.get("traffic") === "test" ? "test" : "real";
+  return { range, device, path, filter, funnel: parseFunnel(sp.get("funnel")), traffic, opts: { fresh: sp.get("fresh") === "1" } };
 }
 
 /** Authenticates, rate-limits and runs an admin report, mapping failures to safe JSON errors. */
