@@ -5,7 +5,7 @@ import { Container } from "@/components/ui/Section";
 import { images, organisationsPage } from "@/content";
 import { whatsappUrl } from "@/lib/links";
 
-/** The Early Years PE Conference page, reached only from the "Workshops & Conferences" card on the "For Coaches" page: poster, details, prices and a WhatsApp registration button. */
+/** The Early Years PE Conference page, reached only from the "Workshops & Conferences" card on the "For Coaches" page: poster, details, ticket links (Telr payment pages) and a WhatsApp button for group bookings and questions. */
 export function UpcomingConference() {
   const c = organisationsPage.conference;
   return (
@@ -65,7 +65,10 @@ export function UpcomingConference() {
               ))}
             </ul>
 
-            <h3 className="mt-10 font-[family-name:var(--font-hero)]! text-xl font-bold">{c.pricesTitle}</h3>
+            <div className="mt-10 flex flex-wrap items-center gap-3">
+              <h3 className="font-[family-name:var(--font-hero)]! text-xl font-bold">{c.pricesTitle}</h3>
+              <p className="rounded-full bg-[#f9c846] px-3 py-1 text-xs font-bold tracking-wide text-midnight uppercase">{c.salesOpen}</p>
+            </div>
             <ul className="mt-4 grid gap-3 sm:grid-cols-3">
               {c.prices.map((option) => (
                 <li
@@ -75,10 +78,20 @@ export function UpcomingConference() {
                   <p className="text-sm font-semibold tracking-wide uppercase">{option.label}</p>
                   {option.highlight && <p className="mx-auto mt-1 w-fit rounded-full bg-[#f9c846] px-3 py-0.5 text-xs font-bold text-midnight">{option.highlight}</p>}
                   <p className="mt-2 text-3xl font-bold">{option.price}</p>
-                  <p className={`mt-1 text-sm ${option.highlight ? "text-ink-soft" : "text-on-midnight-soft"}`}>{option.note}</p>
+                  <p className={`mt-1 text-sm ${option.buy ? "mb-4" : ""} ${option.highlight ? "text-ink-soft" : "text-on-midnight-soft"}`}>{option.note}</p>
+                  {option.buy && (
+                    <ExternalButton
+                      href={option.buy.href}
+                      variant={option.highlight ? "midnight" : "primary"}
+                      className="mt-auto w-full px-3! text-sm"
+                    >
+                      {option.buy.label}
+                    </ExternalButton>
+                  )}
                 </li>
               ))}
             </ul>
+            <p className="mt-4 rounded-xl border border-electric/40 bg-electric/10 px-4 py-3 text-center font-semibold">{c.groupDiscount}</p>
 
             <div className="mt-8 grid gap-4 sm:grid-cols-2">
               <div>
@@ -102,7 +115,7 @@ export function UpcomingConference() {
             </div>
 
             <p className="mt-8 text-on-midnight-soft">{c.schools}</p>
-            <ExternalButton href={whatsappUrl(c.whatsappMessage)} className="mt-5 w-full gap-2 rounded-xl! sm:w-fit">
+            <ExternalButton href={whatsappUrl(c.whatsappMessage)} variant="outlineLight" className="mt-5 w-full gap-2 rounded-xl! sm:w-fit">
               <WhatsAppIcon />
               {c.action}
             </ExternalButton>
