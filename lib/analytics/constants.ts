@@ -91,6 +91,16 @@ export const ENGAGEMENT = {
   maxClicksPerView: 60,
   maxMouseCellsPerView: 400,
   maxSnapshotsPerView: 5,
+  /**
+   * Checkpoints: a snapshot is also sent while the page is open, when active time first passes each of these.
+   * If the exit-time snapshot is lost (the whole browser is closed or killed right after the tab), the dashboard
+   * still has the totals up to the last checkpoint. Short page views (most of them) send none; snapshots are
+   * cumulative and deduplicated by pv_id (highest seq wins), so no time or click is counted twice.
+   * The first one matches engagedSessionMs, so a lost exit snapshot cannot turn an engaged visit into a bounce.
+   */
+  checkpointActiveMs: [10_000, 60_000, 240_000],
+  /** No checkpoint within this long after any other snapshot (e.g. right after the tab was shown again). */
+  checkpointMinGapMs: 10_000,
   maxJsErrorsPerView: 3,
   /** A session is "engaged" (not a bounce) with 2+ page views, a goal conversion, or this much active time. */
   engagedSessionMs: 10_000,

@@ -7,10 +7,13 @@ import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright-core";
 import { startMockPosthog } from "./mock-posthog.mjs";
+import { startMockRedis } from "./mock-redis.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const APP_PORT = 3107;
 const MOCK_PORT = 4017;
+const REDIS_PORT = 4018;
+const REDIS_TOKEN = randomBytes(16).toString("hex");
 const BASE = `http://localhost:${APP_PORT}`;
 const PASSWORD = "e2e-test-password-123";
 const args = process.argv.slice(2);
@@ -36,6 +39,9 @@ const env = {
   ADMIN_PASSWORD_HASH: hash,
   ADMIN_SESSION_SECRET: randomBytes(32).toString("base64url"),
   ANALYTICS_REPLAY_SAMPLE_RATE: "0",
+  // Shared store for login limits and session revocation (a local Upstash REST stand-in).
+  KV_REST_API_URL: `http://localhost:${REDIS_PORT}`,
+  KV_REST_API_TOKEN: REDIS_TOKEN,
   NEXT_TELEMETRY_DISABLED: "1",
 };
 
@@ -74,6 +80,7 @@ if (!args.includes("--skip-build")) {
 }
 
 const mock = await startMockPosthog(MOCK_PORT);
+const redis = await startMockRedis(REDIS_PORT, REDIS_TOKEN);
 const server = spawn("npx", ["next", "start", "-p", String(APP_PORT)], { cwd: ROOT, env: { ...env, NODE_ENV: "production" }, stdio: ["ignore", "pipe", "pipe"] });
 let serverLog = "";
 server.stdout.on("data", (d) => (serverLog += d));
@@ -147,6 +154,18 @@ try {
       }
     }
   });
+  await test("the homepage has exactly one H1, visually hidden, and the hero looks unchanged", async () => {
+    const html = await (await fetch(`${BASE}/`)).text();
+    const h1s = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/g)];
+    assert(h1s.length === 1, `H1 count ${h1s.length}`);
+    assert(/class="sr-only"/.test(h1s[0][0]) && /Sportify Academy/.test(h1s[0][1]), h1s[0][0]);
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await ctx.newPage();
+    await page.goto(`${BASE}/`);
+    const box = await page.locator("h1").boundingBox();
+    assert(!box || (box.width <= 1 && box.height <= 1), `H1 is visible: ${JSON.stringify(box)}`);
+    await ctx.close();
+  });
   await test("robots.txt disallows admin and API", async () => {
     const txt = await (await fetch(`${BASE}/robots.txt`)).text();
     assert(txt.includes("Disallow: /admin") && txt.includes("Disallow: /api/"), txt);
@@ -216,6 +235,31 @@ try {
     assert(p.mouse.length > 0, "movement sampled");
     await waitFor(() => mock.events.some((e) => e.event === "$pageview" && e.properties.$pathname === "/about"), "SPA pageview");
     await ctx.close();
+  });
+  await test("checkpoints keep engagement when the whole browser closes without an exit event", async () => {
+    mock.reset();
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await ctx.addInitScript(() => localStorage.setItem("sa_analytics_consent", JSON.stringify({ analytics: true, replay: false, v: 1, at: new Date().toISOString() })));
+    const page = await ctx.newPage();
+    await page.goto(`${BASE}/about`);
+    // Stay active (input at least every 30 s) for just over 10 s of active time.
+    for (let i = 0; i < 24; i += 1) {
+      await page.mouse.move(200 + (i % 10) * 30, 300);
+      await sleep(500);
+    }
+    await waitFor(() => mock.events.some((e) => e.event === "page_engagement" && e.properties.trigger === "checkpoint"), "checkpoint while the page is open", 10_000);
+    const before = mock.events.filter((e) => e.event === "page_engagement").length;
+    const checkpoint = mock.events.find((e) => e.event === "page_engagement" && e.properties.trigger === "checkpoint").properties;
+    assert(checkpoint.path === "/about" && checkpoint.active_ms >= 10_000 && checkpoint.seq === 1, JSON.stringify({ a: checkpoint.active_ms, s: checkpoint.seq }));
+    // Kill the page without pagehide (like a browser that is quit or crashes): no exit snapshot can be sent.
+    const cdp = await ctx.newCDPSession(page);
+    await cdp.send("Page.crash").catch(() => {});
+    await ctx.close();
+    await sleep(500);
+    const snaps = mock.events.filter((e) => e.event === "page_engagement" && e.properties.pv_id === checkpoint.pv_id);
+    assert(snaps.length >= 1 && before >= 1, "checkpoint survived");
+    // Only one checkpoint for ~12 s of activity: short views cost nothing extra, long ones a few events at most.
+    assert(snaps.filter((e) => e.properties.trigger === "checkpoint").length === 1, `checkpoints: ${snaps.length}`);
   });
   await test("/report: the WhatsApp request button opens a pre-filled chat and counts as a goal", async () => {
     const ctx = await browser.newContext();
@@ -299,6 +343,19 @@ try {
     assert(forged.status === 401, "forged cookie rejected");
     const login = await fetch(`${BASE}/admin/login`);
     assert(login.headers.get("x-frame-options") === "DENY" && login.headers.get("x-robots-tag")?.includes("noindex"), "admin headers");
+    // Content Security Policy: a fresh nonce per request, applied to every script Next.js renders.
+    const csp = login.headers.get("content-security-policy") ?? "";
+    const nonce = /'nonce-([^']+)'/.exec(csp)?.[1];
+    assert(nonce && /script-src 'self' 'nonce-[^']+' 'strict-dynamic'/.test(csp) && csp.includes("frame-ancestors 'none'") && csp.includes("object-src 'none'") && !csp.includes("unsafe-eval"), csp);
+    const html = await login.text();
+    const scripts = [...html.matchAll(/<script\b[^>]*>/g)].map((m) => m[0]);
+    assert(scripts.length > 0 && scripts.every((t) => t.includes(`nonce="${nonce}"`)), `script without nonce: ${scripts.find((t) => !t.includes(nonce))}`);
+    const second = (await fetch(`${BASE}/admin/login`)).headers.get("content-security-policy");
+    assert(second !== csp, "nonce changes per request");
+    const api = await fetch(`${BASE}/api/admin/analytics/overview`);
+    assert(api.headers.get("content-security-policy")?.startsWith("default-src 'none'"), "API CSP");
+    // Public pages are unaffected (they keep working with third-party embeds).
+    assert(!(await fetch(`${BASE}/`)).headers.get("content-security-policy"), "public pages have no admin CSP");
   });
   await test("wrong passwords are rejected and cross-site logins blocked", async () => {
     const bad = await fetch(`${BASE}/api/admin/auth/login`, { method: "POST", headers: { "content-type": "application/json", origin: BASE }, body: JSON.stringify({ username: "admin", password: "nope" }) });
@@ -312,6 +369,8 @@ try {
   const page = await admin.newPage();
   const consoleErrors = [];
   page.on("pageerror", (e) => consoleErrors.push(String(e)));
+  // Any script, style, frame or connection blocked by the admin CSP shows up as a console error.
+  page.on("console", (m) => m.type() === "error" && /Content Security Policy|Refused to/i.test(m.text()) && consoleErrors.push(`CSP: ${m.text()}`));
   await test("admin can sign in", async () => {
     await page.goto(`${BASE}/admin`);
     await page.waitForURL(/\/admin\/login/);
@@ -323,6 +382,9 @@ try {
     const cookies = await admin.cookies();
     const session = cookies.find((c) => c.name === "sa_admin_session");
     assert(session && session.httpOnly && session.sameSite === "Strict", "session cookie flags");
+    const device = cookies.find((c) => c.name === "sa_admin_device");
+    assert(device && device.httpOnly && device.path === "/api/admin/auth", "device cookie is sent only to the login API");
+    assert(redis.keys().some((k) => k.startsWith("sa:session:")), "session registered in the shared store");
   });
   await test("overview shows real collected data", async () => {
     await page.getByText("Unique visitors").first().waitFor();
@@ -427,12 +489,22 @@ try {
     await shot(p, "08-mobile-nav");
     await phone.close();
   });
-  await test("sign out ends the session", async () => {
+  await test("sign out ends the session, and a copied session cookie stops working", async () => {
     await page.goto(`${BASE}/admin/analytics`);
+    const copied = (await admin.cookies()).find((c) => c.name === "sa_admin_session").value;
+    const withCopy = (p) => fetch(`${BASE}${p}`, { headers: { cookie: `sa_admin_session=${copied}` }, redirect: "manual" });
+    assert((await withCopy("/api/admin/analytics/config")).status === 200, "copied cookie works before sign-out");
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.waitForURL(/\/admin\/login/);
     const res = await page.request.get(`${BASE}/api/admin/analytics/overview`);
     assert(res.status() === 401, "API after logout");
+    assert(!redis.keys().some((k) => k.startsWith("sa:session:")), "session deleted from the shared store");
+    for (const p of ["/api/admin/analytics/overview", "/api/admin/analytics/export?dataset=pages", "/api/admin/conversions"]) {
+      const r = await withCopy(p);
+      assert(r.status === 401, `copied cookie after sign-out: ${p} ${r.status}`);
+    }
+    const panel = await withCopy("/admin/analytics");
+    assert([302, 303, 307].includes(panel.status) && panel.headers.get("location")?.includes("/admin/login"), `panel with copied cookie: ${panel.status}`);
   });
   await test("no uncaught errors in the dashboard", async () => {
     assert(consoleErrors.length === 0, consoleErrors.join("\n"));
@@ -445,11 +517,44 @@ try {
     }
     assert(last === 429, `last status ${last}`);
   });
+  await test("attackers cannot lock out the administrator's known browser", async () => {
+    // A distributed attack (a different IP per attempt) fills the shared bucket for unknown browsers…
+    let blocked = false;
+    for (let i = 0; i < 40 && !blocked; i += 1) {
+      const res = await fetch(`${BASE}/api/admin/auth/login`, { method: "POST", headers: { "content-type": "application/json", origin: BASE, "x-real-ip": `198.51.100.${i + 1}` }, body: JSON.stringify({ username: "admin", password: "guess" }) });
+      blocked = res.status === 429;
+    }
+    assert(blocked, "unknown browsers are limited account-wide");
+    const fresh = await fetch(`${BASE}/api/admin/auth/login`, { method: "POST", headers: { "content-type": "application/json", origin: BASE, "x-real-ip": "192.0.2.77" }, body: JSON.stringify({ username: "admin", password: PASSWORD }) });
+    assert(fresh.status === 429, `a never-seen browser waits: ${fresh.status}`);
+    // …but the administrator's browser, which signed in before, still gets in, even from an attacker's IP.
+    await admin.setExtraHTTPHeaders({ "x-real-ip": "198.51.100.1" });
+    await page.goto(`${BASE}/admin/login`);
+    await page.getByLabel("Username").fill("admin");
+    await page.getByLabel("Password").fill(PASSWORD);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.waitForURL(/\/admin\/analytics$/);
+    await admin.setExtraHTTPHeaders({});
+    // A forged device cookie is ignored.
+    const forged = await fetch(`${BASE}/api/admin/auth/login`, { method: "POST", headers: { "content-type": "application/json", origin: BASE, "x-real-ip": "192.0.2.78", cookie: "sa_admin_device=eyJ0eXAiOiJkZXZpY2UifQ.AAAA" }, body: JSON.stringify({ username: "admin", password: PASSWORD }) });
+    assert(forged.status === 429, `forged device cookie: ${forged.status}`);
+  });
+  await test("admin access fails closed while the shared store is unavailable", async () => {
+    assert((await page.request.get(`${BASE}/api/admin/analytics/config`)).status() === 200, "signed in");
+    redis.setFailing(true);
+    try {
+      assert((await page.request.get(`${BASE}/api/admin/analytics/config`)).status() === 401, "store down: denied");
+    } finally {
+      redis.setFailing(false);
+    }
+    assert((await page.request.get(`${BASE}/api/admin/analytics/config`)).status() === 200, "store back: allowed again");
+  });
   await admin.close();
 } finally {
   await browser.close();
   server.kill();
   await mock.close();
+  await redis.close();
 }
 
 const failed = results.filter((r) => !r.ok);

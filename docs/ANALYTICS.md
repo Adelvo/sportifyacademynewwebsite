@@ -35,9 +35,13 @@ Admin browser ── /admin (login) ──▶ proxy.ts + route checks ──▶ 
 ```
 
 - **Browser:** `components/analytics/AnalyticsProvider.tsx` loads `posthog-js` only after consent, with
-  autocapture off. `lib/analytics/client/engagement.ts` measures each page view in memory and sends **one**
-  `page_engagement` event when the page is left or hidden. It covers active time, sections, scroll, clicks,
-  sampled movement and Web Vitals. This keeps the event count low.
+  autocapture off, and only once the browser is idle after the page has loaded (or at the first tap or key
+  press, at most 3 s later). Measuring starts at once; the page view and anything else from that short gap
+  wait in a small buffer and are sent with their original time and URL. The session recorder starts at the
+  next idle moment. `lib/analytics/client/engagement.ts` measures each page view in memory and sends a
+  cumulative `page_engagement` summary when the page is left or hidden, plus a checkpoint when active time
+  first passes 10 s, 60 s and 4 min. It covers active time, sections, scroll, clicks, sampled movement and
+  Web Vitals. Most page views are shorter than 10 s and send one summary, which keeps the event count low.
 - **Server:** `lib/analytics/server/*` runs a handful of HogQL queries per date range (page views, engagement
   summaries, interactions, totals) and caches them for 5 minutes. `lib/analytics/aggregate/*` turns the rows
   into every report. Those functions are pure and unit-tested.
@@ -74,6 +78,8 @@ No database is needed. Custom conversions are stored as PostHog Actions.
    | `POSTHOG_PERSONAL_API_KEY` | server only | yes |
    | `POSTHOG_PROJECT_ID` | server only | yes |
    | `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`, `ADMIN_SESSION_SECRET` | server only | yes |
+   | `KV_REST_API_URL`, `KV_REST_API_TOKEN` (shared security store, see [Security](#security)) | server only | strongly recommended |
+   | `ANALYTICS_BILLING_PERIOD_START` (exact billing period start from PostHog, e.g. `2026-11-28T10:48:00Z`) | server only | recommended |
    | `ANALYTICS_*`, `POSTHOG_API_HOST`, `NEXT_PUBLIC_POSTHOG_*_HOST`, `ADMIN_SESSION_HOURS` | server / browser | optional |
 
 7. **Redeploy.** `NEXT_PUBLIC_` values are built into the page code.
@@ -93,7 +99,7 @@ site never identifies anyone).
 |---|---|---|
 | `$pageview` | each page, including client-side navigation | sanitised URL and path, `paid_click_id` (true/false) |
 | `$pageleave` | leaving a page | sanitised URL |
-| `page_engagement` | page hidden or left (≤ 5 per page view, deduplicated by `pv_id`) | `path`, `device_type`, viewport, page height, `active_ms`, `total_ms`, `max_scroll_pct`, `sections[]` (id, active ms, clicks, reached, position), `last_section`, `clicks[]` (≤ 60: section, element key, relative position, type, dead/rage flags, button or link text), `mouse[]` (≤ 400 grid cells with counts), Web Vitals (`lcp`, `inp`, `cls`, `fcp`, `ttfb`), `load_ms`, `js_errors` |
+| `page_engagement` | page hidden or left, and checkpoints at 10 s / 60 s / 4 min of active time (≤ 5 per page view; cumulative, so the dashboard keeps only the highest `seq` per `pv_id`; `trigger` = `checkpoint`, `hidden` or `final`) | `path`, `device_type`, viewport, page height, `active_ms`, `total_ms`, `max_scroll_pct`, `sections[]` (id, active ms, clicks, reached, position), `last_section`, `clicks[]` (≤ 60: section, element key, relative position, type, dead/rage flags, button or link text), `mouse[]` (≤ 400 grid cells with counts), Web Vitals (`lcp`, `inp`, `cls`, `fcp`, `ttfb`), `load_ms`, `js_errors` |
 | `conversion` | WhatsApp, phone, email, booking, CTA, external link or download click; form sent; custom selector | `conversion_type`, `label` (button text), `section`, `path`, `booking_intent`, `target_host` (host only), `form_id`, `custom_name` |
 | `form_start` | first focus in a form | `form_id`, `path` |
 | `form_abandon` | started but not sent when the page ends | `form_id`, `path`, `fields_touched`, `last_field` (field **name**) |
@@ -155,7 +161,9 @@ recordings** and 100,000 exceptions per month; 1 project; 1 year retention; no c
 | Event batching by posthog-js; exit-time events via `sendBeacon` | posthog-js, `tracker.ts` |
 | Session recording sampling (`ANALYTICS_REPLAY_SAMPLE_RATE`, default 20% of consenting visits) | `tracker.ts` |
 | Usage check against limits for the current billing period, with projection | `aggregate/usage.ts` |
-| Automatic levels: **full**; **reduced** at 80% of a limit or when the pace would pass it (no recordings, no movement); **paused** at 95% of events | `/api/analytics/status` |
+| Automatic levels: **full**; **reduced** at 80% of a limit or when the pace would pass it (no recordings, no movement); **paused** at 95% of events | `server/trackingStatus.ts` |
+| Fails safe: if usage cannot be checked (no API key, PostHog unreachable, query error), tracking runs **reduced**, or stays **paused** if the last successful check said so. Unknown recording usage stops new recordings. The browser also falls back to reduced if it cannot fetch the level. Fallbacks are cached for 1 minute only | `server/trackingStatus.ts`, `tracker.ts` |
+| Usage counted from PostHog's exact billing period start (UTC day and minute, `ANALYTICS_BILLING_PERIOD_START`), independent of the dashboard time zone. Test events count too, because PostHog bills them | `aggregate/usage.ts` |
 | Usage warnings and bars in Settings | `SettingsView.tsx` |
 | Server cache (5 min reports, 15 s real-time, 10–15 min usage) and at most 2 concurrent PostHog queries (PostHog allows 3) | `server/cache.ts`, `server/posthog.ts` |
 | Rate limits: dashboard 240 req/min per admin, forced refresh 10/min, status 60/min per IP | `server/rateLimit.ts` |
@@ -253,13 +261,37 @@ Appointment *confirmations* cannot be tracked. Bookings happen in WhatsApp, outs
 
 ## Security
 
-- `proxy.ts` blocks `/admin/*` and `/api/admin/*` without a valid session. Every admin page and API route
-  checks the session again on the server (`lib/auth/admin.ts`).
+- `proxy.ts` blocks `/admin/*` and `/api/admin/*` without a validly signed session. Every admin page and API
+  route checks the session again on the server, including whether it was signed out (`lib/auth/admin.ts`).
+- **Shared security store.** Vercel runs many serverless instances that share no memory, so login limits and
+  "this session was signed out" are kept in a free Upstash Redis database (`KV_REST_API_URL` /
+  `KV_REST_API_TOKEN`; `lib/server/sharedStore.ts`, plain REST calls, no extra package). Setup: Vercel →
+  project → Storage → Create → *Upstash for Redis* → Free plan → connect to this project (Production), then
+  redeploy. Do not add a payment method or upgrade the database: the free plan then cannot cost anything. Use
+  is tiny (one command per login attempt and per admin request). Settings → *Admin security* shows whether it
+  is connected. **Without it** the site still works, but login limits are per instance and signing out cannot
+  invalidate a copied cookie on other instances (it stays valid until it expires); this cannot be solved
+  without shared storage.
 - Sessions are HMAC-SHA256 signed tokens in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` in production),
-  12 hours by default. Changing `ADMIN_SESSION_SECRET` signs everyone out.
-- Passwords are stored only as scrypt hashes. Comparisons run in constant time. Login is limited to 5 attempts
-  per 15 minutes per IP and 20 per 15 minutes overall (per server instance). Cross-site POSTs are rejected.
-- Admin responses send `no-store`, `noindex`, `X-Frame-Options: DENY` and `nosniff`. `robots.txt` disallows
+  12 hours by default. Each has a random id that is registered in the shared store at sign-in and deleted at
+  sign-out, so a copied cookie stops working everywhere at once. If the store is configured but unreachable,
+  admin access is denied (fails closed). Sessions also carry a fingerprint of the password hash, so changing
+  `ADMIN_PASSWORD_HASH` signs everyone out (with or without the store); so does changing `ADMIN_SESSION_SECRET`.
+- Passwords are stored only as scrypt hashes. Comparisons run in constant time. Cross-site POSTs are rejected.
+- **Login limits** (`lib/auth/loginLimiter.ts`, 15-minute windows, shared across instances with the store):
+  a successful sign-in gives the browser a signed *device cookie* (sent only to the login API, 180 days).
+  Browsers with one get their own bucket of 10 attempts, which nobody else can use up, even from the same IP.
+  Browsers without one are limited to 5 attempts per IP (IPv6 per /64) and 30 together. So an attacker can
+  at most delay sign-ins from browsers that have never signed in before, never lock out the administrator's
+  usual browser. Buckets are checked atomically, and rejected attempts count nowhere else. If the store is
+  unreachable, per-instance limits apply instead (never no limits).
+- **Content Security Policy** on every admin page (`lib/auth/csp.ts`): scripts only with a fresh per-request
+  nonce (`'strict-dynamic'`), no eval, connections, frames, forms and `<base>` same-origin only, no plugins,
+  and no framing (`frame-ancestors 'none'`). Inline style attributes are allowed because React renders them
+  for charts; styles cannot run code. Admin API responses send `default-src 'none'`. Public pages are not
+  affected.
+- Admin responses also send `no-store`, `noindex`, `X-Frame-Options: DENY`, `nosniff`,
+  `Cross-Origin-Opener-Policy: same-origin` and a restrictive `Permissions-Policy`. `robots.txt` disallows
   `/admin` and `/api/`.
 - The PostHog personal API key exists only on the server. HogQL values are validated and escaped
   (`str()`/`int()`); paths must match a strict pattern.
@@ -269,9 +301,12 @@ Appointment *confirmations* cannot be tracked. Bookings happen in WhatsApp, outs
 ## Testing
 
 ```
-npm test           # 95 unit tests (Vitest): sanitising, channels, ranges, auth, rate limits, tracking in jsdom,
-                   # forms (no values), consent, aggregation, heatmaps, funnels, insights, usage levels, CSV
-npm run test:e2e   # 34 end-to-end tests in real Chrome against a production build and a local PostHog stand-in
+npm test           # unit tests (Vitest): sanitising, channels, ranges, auth, shared store, login limits, session
+                   # revocation, CSP, tracking in jsdom (idle loading, checkpoints), forms (no values), consent,
+                   # aggregation, heatmaps, funnels, insights, billing periods, fail-safe levels, test-traffic
+                   # exclusion in every report, CSV
+npm run test:e2e   # end-to-end tests in real Chrome against a production build, a local PostHog stand-in and a
+                   # local Upstash REST stand-in (tests/e2e/mock-redis.mjs)
 ```
 
 The end-to-end suite (`tests/e2e/run.mjs`) builds the site with test-only settings and starts it. It then runs a
@@ -279,7 +314,10 @@ mock PostHog (`tests/e2e/mock-posthog.mjs`) that receives the real events from `
 dashboard's HogQL queries from them. It covers consent (before, reject, accept, withdraw), page, section,
 click and movement tracking, form start and abandon without values leaving the browser, mobile
 classification, WhatsApp conversions, preview mode, admin redirects and 401s, forged cookies, wrong
-passwords, cross-site login, login rate limiting, sign-in and sign-out, every dashboard view, heatmap drawing
+passwords, cross-site login, login rate limiting, lockout resistance (known device signs in during a distributed
+attack), admin CSP (nonces on every script, no violations on any dashboard page), copied cookies rejected after
+sign-out, fail-closed access while the store is down, engagement checkpoints surviving a killed browser, the
+homepage H1, sign-in and sign-out, every dashboard view, heatmap drawing
 (all types, desktop and mobile), CSV export, custom conversions, admin browser exclusion, phone layout, and
 that every public page still renders. It needs Google Chrome (`CHROME_PATH` to override). Pass
 `--screens <dir>` to save screenshots.
@@ -304,15 +342,26 @@ against your real project (see below).
   `eu.i.posthog.com`. A first-party reverse proxy (PostHog docs: "Next.js rewrites") would reduce that, at
   the cost of Vercel bandwidth. Set `NEXT_PUBLIC_POSTHOG_API_HOST` to the proxy path if you add one.
 - **Exit-time data** (`page_engagement`, `form_abandon`) relies on `pagehide`/`visibilitychange` and
-  `sendBeacon`. Very old browsers or a killed app may drop the last snapshot.
+  `sendBeacon`. If the whole browser is closed or killed before that beacon leaves, the dashboard keeps the
+  last checkpoint (10 s / 60 s / 4 min of active time), so at most the time since then is lost. A form
+  abandonment at that moment cannot be recovered.
+- **Idle loading.** If a visitor leaves within the first moments of their first page, before the browser
+  was idle and before any tap or key press (at most 3 s), that page view is not sent. Such visits are bounces
+  of under 3 s.
 - **INP/LCP** are not reported by some browsers (older Safari), so samples differ by metric. Page load time is
   measured only for the first page of a visit.
 - **Homepage intro (desktop)** uses scroll-driven animations, so heatmap positions inside that block are
   approximate while it animates.
-- **Usage counts** come from the `events` table for the configured billing period. PostHog's billing page is
-  the source of truth.
-- **Rate limits and caches are per server instance.** Vercel may run several instances, so limits are not
-  global quotas.
+- **Usage counts** come from the `events` table for the configured billing period (all events, including test
+  traffic, because PostHog bills them). PostHog's billing page is the source of truth: it may exclude a few
+  non-billable event types, so this check errs on the high side.
+- **Dashboard rate limits and caches are per server instance** (dashboard requests, the public status endpoint,
+  report caches). They protect PostHog's query quota, not security. Login limits and sessions are shared
+  across instances when the shared store is configured.
+- **Attack traffic and the free store quota.** Each login attempt that passes the per-instance shield costs one
+  Upstash command. A very large distributed attack could use up the free monthly quota; the store then refuses
+  commands, login limits fall back to per instance, and admin access fails closed until the next month or until
+  the attack stops. Vercel's platform DDoS protection applies before this.
 - **One admin account.** For several people, share the account or extend `lib/auth`.
 
 ## Troubleshooting

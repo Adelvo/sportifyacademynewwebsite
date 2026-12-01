@@ -1,4 +1,5 @@
 import "server-only";
+import { parseBillingAnchor } from "../aggregate/usage";
 
 /** Server-only configuration. Private keys never use the NEXT_PUBLIC_ prefix, so they never reach the browser. */
 
@@ -23,8 +24,11 @@ export function analyticsEnv() {
     reduceAt: num("ANALYTICS_REDUCE_AT", 0.8, 0.1, 1),
     /** Share of the event limit at which tracking pauses until the next billing period. */
     pauseAt: num("ANALYTICS_PAUSE_AT", 0.95, 0.1, 1),
-    /** Day of month the PostHog billing period starts (Organization → Billing). */
-    billingDay: num("ANALYTICS_BILLING_DAY", 1, 1, 28),
+    /** Day of month the PostHog billing period starts (Organization → Billing), at 00:00 UTC. */
+    billingDay: num("ANALYTICS_BILLING_DAY", 1, 1, 31),
+    /** Exact period start (day and UTC time) from ANALYTICS_BILLING_PERIOD_START. Takes precedence over billingDay. */
+    billingAnchor: parseBillingAnchor(process.env.ANALYTICS_BILLING_PERIOD_START),
+    billingAnchorInvalid: !!process.env.ANALYTICS_BILLING_PERIOD_START && !parseBillingAnchor(process.env.ANALYTICS_BILLING_PERIOD_START),
     /** Manual override: "auto" (default), "full", "reduced" or "paused". */
     trackingOverride: (process.env.ANALYTICS_TRACKING || "auto").toLowerCase(),
     /** The dashboard never queries further back than this. PostHog's own retention applies too (1 year on the free plan). */

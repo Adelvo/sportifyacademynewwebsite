@@ -1,6 +1,11 @@
 /**
  * Starts and stops analytics in the visitor's browser. Loaded only after consent, and only on the
  * production hosts. posthog-js is imported dynamically, so visitors who decline never download it.
+ *
+ * Performance: measuring starts as soon as the tracking level is known, but posthog-js (and later the session
+ * recorder) is downloaded and started only when the browser is idle after the page has loaded, or at the first
+ * tap or key press, so it does not compete with the page's own loading and hydration. Events from that short
+ * gap (the page view, clicks, conversions) are kept in a small buffer and sent with their original time and URL.
  */
 import type { CaptureResult, PostHog } from "posthog-js";
 import { DEFAULT_INGEST_HOST, EVENTS, LIMITS, PREVIEW_PARAM, STORAGE } from "../constants";
@@ -19,7 +24,38 @@ const ALLOWED_HOSTS = (process.env.NEXT_PUBLIC_ANALYTICS_HOSTS ?? "")
   .filter(Boolean);
 const STATUS_TTL_MS = 10 * 60 * 1000;
 const DEDUPE_MS = 1500;
+/** posthog-js loads at the latest this long after start(), even if the browser never becomes idle. */
+const IDLE_MAX_WAIT_MS = 3000;
+/** Events kept while posthog-js loads. Far more than one page needs; protects memory if loading fails. */
+const MAX_BUFFERED = 100;
 let initialized = false;
+
+/**
+ * Resolves when the browser is idle after the page has loaded, at the first tap or key press (so a visitor's
+ * first interaction is never waiting on the network), or after `maxWaitMs`, whichever comes first.
+ */
+export function whenIdle(maxWaitMs = IDLE_MAX_WAIT_MS): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    const triggers = ["pointerdown", "keydown"] as const;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(cap);
+      for (const t of triggers) window.removeEventListener(t, finish, true);
+      resolve();
+    };
+    const cap = setTimeout(finish, maxWaitMs);
+    for (const t of triggers) window.addEventListener(t, finish, { capture: true, passive: true, once: true });
+    const schedule = () => {
+      const w = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number };
+      if (typeof w.requestIdleCallback === "function") w.requestIdleCallback(finish, { timeout: maxWaitMs });
+      else setTimeout(finish, 1);
+    };
+    if (document.readyState === "complete") schedule();
+    else window.addEventListener("load", schedule, { once: true });
+  });
+}
 
 /** Why tracking is off on this page, or null when it may run. Exported for tests and the consent UI. */
 export function blockedReason(): string | null {
@@ -42,7 +78,8 @@ export function blockedReason(): string | null {
 }
 
 async function loadStatus(): Promise<TrackingStatus> {
-  const fallback: TrackingStatus = { level: "full", replaySampleRate: 0, mouseTracking: true, customClickConversions: [] };
+  // Fails safe: if the level cannot be fetched, track without recordings and mouse movement (like "reduced").
+  const fallback: TrackingStatus = { level: "reduced", replaySampleRate: 0, mouseTracking: false, customClickConversions: [] };
   try {
     const cached = sessionStorage.getItem(STORAGE.status);
     if (cached) {
@@ -101,7 +138,8 @@ export function sanitizeEvent(event: CaptureResult | null): CaptureResult | null
   const props = event.properties ?? {};
   const pathname = typeof props.$pathname === "string" ? props.$pathname : window.location.pathname;
   if (isExcludedPath(pathname)) return null;
-  if (event.event === "$pageview") props.paid_click_id = hasPaidClickId(window.location.search);
+  // Set when the page view is recorded (see beginPageView); the current URL may already be another page's.
+  if (event.event === "$pageview" && typeof props.paid_click_id !== "boolean") props.paid_click_id = hasPaidClickId(window.location.search);
   for (const bag of [props, event.$set_once, event.$set, props.$set_once, props.$set] as (Record<string, unknown> | undefined)[]) {
     if (bag && typeof bag === "object") cleanBag(bag);
   }
@@ -147,9 +185,23 @@ export function maskRecordingUrl<T extends { name?: string; url?: string }>(requ
   return out;
 }
 
+interface BufferedEvent {
+  event: string;
+  properties: Record<string, unknown>;
+  at: Date;
+  url: string;
+  pathname: string;
+}
+
 export class AnalyticsController {
   private posthog: PostHog | null = null;
   private status: TrackingStatus | null = null;
+  /** True from the moment the tracking level is known until consent is withdrawn. */
+  private collecting = false;
+  /** Events captured before posthog-js finished loading. */
+  private buffer: BufferedEvent[] = [];
+  /** Incremented by stop(), so an init still loading after consent was withdrawn does nothing. */
+  private generation = 0;
   private page: PageEngagement | null = null;
   private interactions: InteractionTracker | null = null;
   private path = "";
@@ -177,10 +229,19 @@ export class AnalyticsController {
   }
 
   private async init(consent: ConsentState): Promise<void> {
+    const generation = this.generation;
     const status = await loadStatus();
-    if (status.level === "paused") return;
+    if (generation !== this.generation || status.level === "paused") return;
     this.status = status;
+    this.collecting = true;
+    window.addEventListener("pagehide", this.onPageHide);
+    window.addEventListener("pageshow", this.onPageShow);
+    // Measuring starts now; events wait in the buffer until posthog-js is ready.
+    if (this.path && !this.page) this.beginPageView(this.path);
+    await whenIdle();
+    if (generation !== this.generation) return;
     const { default: posthog } = await import("posthog-js");
+    if (generation !== this.generation) return;
     if (initialized) {
       // Consent was withdrawn and given again in the same tab: store an identifier again and capture.
       posthog.set_config({ persistence: "localStorage+cookie" });
@@ -192,10 +253,28 @@ export class AnalyticsController {
     this.posthog = posthog;
     // Debug mode only: expose the instance for troubleshooting in the browser console.
     if (debugEnabled()) (window as Window & { __saPosthog?: PostHog }).__saPosthog = posthog;
-    if (consent.replay) this.maybeStartReplay();
-    window.addEventListener("pagehide", this.onPageHide);
-    window.addEventListener("pageshow", this.onPageShow);
-    if (this.path) this.beginPageView(this.path);
+    this.flush();
+    // The recorder is another download: start it at the next idle moment too.
+    if (consent.replay) {
+      await whenIdle();
+      if (generation === this.generation) this.maybeStartReplay();
+    }
+  }
+
+  /** Sends events captured while posthog-js was loading, with their original time and page URL. */
+  private flush(): void {
+    const posthog = this.posthog;
+    if (!posthog) return;
+    const pending = this.buffer;
+    this.buffer = [];
+    const hidden = document.visibilityState === "hidden";
+    for (const item of pending) {
+      posthog.capture(
+        item.event,
+        { $current_url: item.url, $pathname: item.pathname, ...item.properties },
+        { timestamp: item.at, ...(hidden ? { transport: "sendBeacon" as const, send_instantly: true } : {}) },
+      );
+    }
   }
 
   private initPosthog(posthog: PostHog): void {
@@ -210,7 +289,9 @@ export class AnalyticsController {
       capture_heatmaps: false,
       capture_exceptions: false,
       capture_performance: false,
-      capture_pageview: "history_change",
+      // Page views are captured by this controller (beginPageView), so a page view that happens while posthog-js
+      // is still loading is kept with its own URL and time instead of being lost or attributed to another page.
+      capture_pageview: false,
       capture_pageleave: true,
       disable_surveys: true,
       disable_product_tours: true,
@@ -255,7 +336,10 @@ export class AnalyticsController {
 
   /** Withdraws consent: stops everything and removes PostHog's stored identifier. */
   stop(): void {
+    this.generation += 1;
     this.endPageView();
+    this.collecting = false;
+    this.buffer = [];
     window.removeEventListener("pagehide", this.onPageHide);
     window.removeEventListener("pageshow", this.onPageShow);
     if (this.posthog) {
@@ -287,7 +371,7 @@ export class AnalyticsController {
     if (path === this.path && this.page) return;
     this.endPageView();
     this.path = path;
-    if (this.posthog && !isExcludedPath(path)) this.beginPageView(path);
+    if (this.collecting && !isExcludedPath(path)) this.beginPageView(path);
   }
 
   vital(name: string, value: number): void {
@@ -295,15 +379,19 @@ export class AnalyticsController {
   }
 
   private capture(event: string, properties: Record<string, unknown>, beacon = false): void {
-    if (debugEnabled()) console.info("[analytics]", event, this.posthog ? "" : "(not started)", properties);
-    if (!this.posthog) return;
+    if (debugEnabled()) console.info("[analytics]", event, this.posthog ? "" : "(buffered until PostHog loads)", properties);
+    if (!this.posthog && !this.collecting) return;
     // Duplicate prevention: the same interaction twice within DEDUPE_MS (double clicks) is sent once.
-    if (event !== EVENTS.engagement) {
+    if (event !== EVENTS.engagement && event !== "$pageview") {
       const key = `${event}|${String(properties.conversion_type ?? "")}|${String(properties.label ?? properties.form_id ?? "")}`;
       const now = Date.now();
       const last = this.recent.get(key);
       if (last && now - last < DEDUPE_MS) return;
       this.recent.set(key, now);
+    }
+    if (!this.posthog) {
+      if (this.buffer.length < MAX_BUFFERED) this.buffer.push({ event, properties, at: new Date(), url: window.location.href, pathname: window.location.pathname });
+      return;
     }
     // Exit-time events (engagement summary, form abandonment, conversions just before navigating away) are sent
     // immediately with sendBeacon: posthog-js flushes its own queue on pagehide before our handlers run.
@@ -316,13 +404,15 @@ export class AnalyticsController {
     if (!status) return;
     const isFirst = this.firstView;
     this.firstView = false;
+    this.capture("$pageview", { paid_click_id: hasPaidClickId(window.location.search) });
     this.interactions = new InteractionTracker((event, props) => this.capture(event, props, true), path, status.customClickConversions);
     this.interactions.start();
     this.page = new PageEngagement({
       path,
       level: status.level,
       mouseTracking: status.mouseTracking,
-      send: (payload: EngagementPayload) => this.capture(EVENTS.engagement, { ...payload }, true),
+      // Checkpoints go through posthog-js's normal batching; exit-time snapshots are sent at once by beacon.
+      send: (payload: EngagementPayload) => this.capture(EVENTS.engagement, { ...payload }, payload.trigger !== "checkpoint"),
       onClick: ({ target, section }) => this.interactions?.onClick(target, section),
       onError: (message, source) => this.capture(EVENTS.jsError, { message, source, path }),
       loadMs: () => {

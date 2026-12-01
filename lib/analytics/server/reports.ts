@@ -15,6 +15,7 @@ import { bucketKey, type DateRange } from "../ranges";
 import { applyLabelRules, customConversionsOrEmpty, pageRules, type CustomConversion } from "./customConversions";
 import * as data from "./datasets";
 import { analyticsEnv, posthogConfigured, replayUrl } from "./env";
+import { securityStatus } from "@/lib/auth/sessions";
 
 type Opts = { fresh?: boolean };
 
@@ -291,7 +292,7 @@ export async function pageList(p: ReportParams) {
 export async function usage() {
   const env = analyticsEnv();
   const now = new Date();
-  const period = billingPeriod(now, env.billingDay);
+  const period = billingPeriod(now, env.billingAnchor ?? env.billingDay);
   const counts = await data.usageCounts(period.start);
   const status = usageStatus({
     events: counts.events,
@@ -320,6 +321,9 @@ export function configSummary() {
     trackingOverride: env.trackingOverride,
     retentionDays: env.retentionDays,
     billingDay: env.billingDay,
+    billingAnchor: env.billingAnchor,
+    billingAnchorInvalid: env.billingAnchorInvalid,
+    security: securityStatus(),
     allowedHosts: process.env.NEXT_PUBLIC_ANALYTICS_HOSTS || "(any host except localhost)",
   };
 }

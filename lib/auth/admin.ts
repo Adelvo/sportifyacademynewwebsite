@@ -1,11 +1,21 @@
 import "server-only";
 import { cookies } from "next/headers";
-import { SESSION_COOKIE, sessionSecret, verifySession, type SessionPayload } from "./session";
+import { passwordVersion, SESSION_COOKIE, sessionSecret, verifySession, type SessionPayload } from "./session";
+import { sessionActive } from "./sessions";
 
-/** Reads and verifies the admin session cookie. Use in every admin page and API route (defence in depth). */
+/**
+ * Reads and fully verifies the admin session cookie: signature, expiry, password version and, with a shared
+ * store, that the session has not been signed out. Use in every admin page and API route (defence in depth).
+ */
 export async function currentAdmin(): Promise<SessionPayload | null> {
   const store = await cookies();
-  return verifySession(store.get(SESSION_COOKIE)?.value, sessionSecret());
+  return verifyAdminToken(store.get(SESSION_COOKIE)?.value);
+}
+
+export async function verifyAdminToken(token: string | undefined): Promise<SessionPayload | null> {
+  const payload = await verifySession(token, sessionSecret(), undefined, await passwordVersion());
+  if (!payload) return null;
+  return (await sessionActive(payload)) ? payload : null;
 }
 
 export function adminConfigured(): boolean {

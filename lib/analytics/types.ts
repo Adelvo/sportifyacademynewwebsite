@@ -58,6 +58,8 @@ export interface EngagementPayload extends WebVitals {
   pv_id: string;
   seq: number;
   final: boolean;
+  /** Why this snapshot was sent: a periodic checkpoint, the tab was hidden, or the page view ended. */
+  trigger: "checkpoint" | "hidden" | "final";
   path: string;
   device_type: DeviceType;
   viewport_w: number;

@@ -16,8 +16,13 @@ interface Config {
   trackingOverride: string;
   retentionDays: number;
   billingDay: number;
+  billingAnchor: { day: number; hour: number; minute: number; second: number } | null;
+  billingAnchorInvalid: boolean;
+  security: { sharedStore: boolean; production: boolean };
   allowedHosts: string;
 }
+
+const pad = (n: number) => String(n).padStart(2, "0");
 
 interface Usage {
   period: { start: string; end: string };
@@ -200,7 +205,44 @@ export function SettingsView() {
             </ul>
           </Card>
 
-          <Card title="Free-tier protection" description={u ? `Billing period ${fmtDateTime(u.period.start)} – ${fmtDateTime(u.period.end)} (billing day ${c.billingDay}, env ANALYTICS_BILLING_DAY)` : undefined}>
+          <Card title="Admin security">
+            <ul className="space-y-2 text-sm">
+              <li className="flex flex-wrap items-center gap-2">
+                {c.security.sharedStore ? <Badge tone="good">OK</Badge> : <Badge tone={c.security.production ? "bad" : "warning"}>Not configured</Badge>} Shared security store{" "}
+                <code className="text-xs">KV_REST_API_URL</code> + <code className="text-xs">KV_REST_API_TOKEN</code> (env, server only)
+              </li>
+              {c.security.sharedStore ? (
+                <li className="text-ink-soft">Login limits apply across all server instances, and signing out invalidates the session everywhere, including copies of the cookie.</li>
+              ) : (
+                <li>
+                  <Notice tone="warning">
+                    Without the shared store, login limits are kept per server instance and a copied session cookie stays valid until it expires (signing out only clears this browser). Connect a free Upstash Redis database in Vercel → Storage, then redeploy. See docs/ANALYTICS.md → Security.
+                  </Notice>
+                </li>
+              )}
+            </ul>
+          </Card>
+
+          <Card
+            title="Free-tier protection"
+            description={
+              u
+                ? `Billing period ${fmtDateTime(u.period.start, "UTC")} – ${fmtDateTime(u.period.end, "UTC")} UTC (${
+                    c.billingAnchor
+                      ? `starts on day ${c.billingAnchor.day} at ${pad(c.billingAnchor.hour)}:${pad(c.billingAnchor.minute)} UTC, env ANALYTICS_BILLING_PERIOD_START`
+                      : `starts on day ${c.billingDay} at 00:00 UTC, env ANALYTICS_BILLING_DAY`
+                  })`
+                : undefined
+            }
+          >
+            {c.billingAnchorInvalid && (
+              <Notice tone="warning">ANALYTICS_BILLING_PERIOD_START is not a valid timestamp with a time zone (example: 2026-11-28T10:48:00Z), so ANALYTICS_BILLING_DAY is used.</Notice>
+            )}
+            {c.posthogConfigured && !c.billingAnchor && !c.billingAnchorInvalid && (
+              <p className="mb-3 text-sm text-ink-soft">
+                Tip: copy the exact period start from PostHog (Organization → Billing) into ANALYTICS_BILLING_PERIOD_START, so usage is counted from the same minute PostHog counts from.
+              </p>
+            )}
             {!c.posthogConfigured && <p className="text-sm text-ink-soft">Usage is checked once the dashboard API is connected.</p>}
             {usage.loading && <LoadingState rows={0} />}
             {usage.error && <ErrorState message={usage.error} code={usage.code} onRetry={usage.refresh} />}

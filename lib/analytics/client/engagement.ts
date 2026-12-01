@@ -2,9 +2,11 @@
  * Measures one page view in the browser: active time, section attention, scroll depth, clicks
  * (with rage and dead click detection), sampled mouse movement and Web Vitals.
  *
- * Nothing is sent while the visitor reads. A single `page_engagement` event is sent when the page is
- * left or hidden. If the tab is hidden and shown again, a later snapshot with a higher `seq` replaces
- * the earlier one when the dashboard aggregates (deduplicated by `pv_id`).
+ * A `page_engagement` snapshot (cumulative totals) is sent when the page is left or hidden, and as a
+ * checkpoint when active time first passes 10 s, 60 s and 4 min (ENGAGEMENT.checkpointActiveMs), so
+ * closing the whole browser right after the tab loses at most the time since the last checkpoint. Every
+ * snapshot of a page view shares its `pv_id`; the dashboard keeps only the one with the highest `seq`, so
+ * nothing is counted twice. At most ENGAGEMENT.maxSnapshotsPerView are sent per page view.
  */
 import { ENGAGEMENT, deviceFromWidth } from "../constants";
 import {
@@ -63,6 +65,8 @@ export class PageEngagement {
   private maxScrollPct = 0;
   private seq = 0;
   private finished = false;
+  private nextCheckpoint = 0;
+  private lastSnapshotAt = -Infinity;
   private sections: SectionRef[] = [];
   private readonly sectionState = new Map<string, SectionState>();
   private readonly clicks: ClickPoint[] = [];
@@ -101,7 +105,7 @@ export class PageEngagement {
     this.scanSections();
     this.updateScroll();
     this.measure();
-    this.timer = setInterval(() => this.tick(), ENGAGEMENT.tickMs);
+    this.timer = setInterval(() => this.tick(true), ENGAGEMENT.tickMs);
 
     const onInput = () => {
       this.lastInput = this.now();
@@ -121,7 +125,7 @@ export class PageEngagement {
     const onClick = (event: MouseEvent) => this.recordClick(event);
     const onVisibility = () => {
       this.tick();
-      if (document.visibilityState === "hidden") this.snapshot(false);
+      if (document.visibilityState === "hidden") this.snapshot(false, "hidden");
       else {
         this.lastTick = this.now();
         this.lastInput = this.now();
@@ -192,17 +196,27 @@ export class PageEngagement {
     this.cleanups.length = 0;
   }
 
-  /** Builds and sends the current totals. Returns the payload (for tests). */
-  snapshot(final: boolean): EngagementPayload | null {
+  /** Builds and sends the current totals. Returns the payload (for tests). The final one is never capped. */
+  snapshot(final: boolean, trigger: EngagementPayload["trigger"] = final ? "final" : "hidden"): EngagementPayload | null {
     if (this.finished) return null;
     if (!final && this.seq >= ENGAGEMENT.maxSnapshotsPerView - 1) return null;
     this.seq += 1;
-    const payload = this.buildPayload(final);
+    this.lastSnapshotAt = this.now();
+    const payload = this.buildPayload(final, trigger);
     this.opts.send(payload);
     return payload;
   }
 
-  buildPayload(final: boolean): EngagementPayload {
+  /** Sends a checkpoint when active time has passed the next threshold (skipping thresholds already passed). */
+  private maybeCheckpoint(): void {
+    const thresholds = ENGAGEMENT.checkpointActiveMs;
+    if (this.nextCheckpoint >= thresholds.length || this.activeMs < thresholds[this.nextCheckpoint]) return;
+    if (this.now() - this.lastSnapshotAt < ENGAGEMENT.checkpointMinGapMs) return;
+    while (this.nextCheckpoint < thresholds.length && this.activeMs >= thresholds[this.nextCheckpoint]) this.nextCheckpoint += 1;
+    this.snapshot(false, "checkpoint");
+  }
+
+  buildPayload(final: boolean, trigger: EngagementPayload["trigger"] = final ? "final" : "hidden"): EngagementPayload {
     this.measure();
     const pageH = this.geometry.pageH;
     let lastSection = "";
@@ -227,6 +241,7 @@ export class PageEngagement {
       pv_id: this.pvId,
       seq: this.seq,
       final,
+      trigger,
       path: this.opts.path,
       device_type: deviceFromWidth(window.innerWidth),
       viewport_w: window.innerWidth,
@@ -288,8 +303,11 @@ export class PageEngagement {
     for (const { el } of found) this.observer.observe(el);
   }
 
-  /** Adds the time since the last tick to active time and to every section in view, if the visitor is active. */
-  tick(): void {
+  /**
+   * Adds the time since the last tick to active time and to every section in view, if the visitor is active.
+   * Only the regular timer may send a checkpoint (not the ticks right before a hidden or final snapshot).
+   */
+  tick(allowCheckpoint = false): void {
     const now = this.now();
     const elapsed = Math.min(now - this.lastTick, ENGAGEMENT.tickMs * 2);
     this.lastTick = now;
@@ -299,6 +317,7 @@ export class PageEngagement {
     if (now - this.lastInput > ENGAGEMENT.inactivityMs) return;
     this.activeMs += elapsed;
     for (const state of this.sectionState.values()) if (state.inView) state.ms += elapsed;
+    if (allowCheckpoint && this.onOwnPage()) this.maybeCheckpoint();
   }
 
   /** False once the document shows another page (client-side navigation in progress). */
