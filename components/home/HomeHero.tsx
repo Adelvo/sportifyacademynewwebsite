@@ -1,12 +1,16 @@
 import Image from "next/image";
-import { images } from "@/content";
+import { home, images } from "@/content";
 import { HeroStats } from "./HeroStats";
 import styles from "./hero.module.css";
 
 export function HomeHero() {
   return (
     <div className={styles.wrap}>
-      <section className={styles.hero} data-analytics-section="hero">
+      <section className={styles.hero} data-analytics-section="hero" aria-labelledby="home-title">
+        {/* The page's only H1. Visually hidden so the photo-only hero looks exactly as designed. */}
+        <h1 id="home-title" className="sr-only">
+          {home.hero.heading}
+        </h1>
         <Image
           src={images.heroBanner.src}
           alt={images.heroBanner.alt}

@@ -49,6 +49,8 @@ export const home = {
     path: "/",
   },
   hero: {
+    /** The page's H1. The hero is a photo, so the heading is for search engines and screen readers only. */
+    heading: "Sportify Academy Dubai: find your child's best sport",
     stats: [
       { value: 1200, label: "Talents Discovered" },
       { value: 30000, label: "Clients" },
